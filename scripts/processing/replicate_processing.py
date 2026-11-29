@@ -1,8 +1,12 @@
 #scripts/processing/replicate_processing.py
 #-*- coding:utf-8 -*-
 
-import pandas as pd
+import gc
+import logging
+
 import numpy as np
+import pandas as pd
+import psutil
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 from sklearn.cluster import DBSCAN
@@ -16,7 +20,23 @@ class ReplicateProcessor:
         """Initialise le processeur de réplicats avec la configuration."""
         self.replicate_config = Config.REPLICATE
         self.peak_detector = PeakDetector()
+        self.logger = logging.getLogger(__name__)
         
+    def _log_memory(
+        self,
+        label: str,
+    ) -> None:
+        """Journalise la mémoire résidente du processus."""
+        process = psutil.Process()
+        memory = process.memory_info()
+
+        self.logger.info(
+            "Mémoire [%s] : RSS %.2f Gio ; VMS %.2f Gio",
+            label,
+            memory.rss / 1024**3,
+            memory.vms / 1024**3,
+        )
+
     def process_replicates(
         self,
         replicate_files: List[Path]
@@ -36,17 +56,72 @@ class ReplicateProcessor:
         
         for rep_file in replicate_files:
             try:
-                # Process each replicate
+                self._log_memory(
+                    f"{rep_file.stem} avant lecture"
+                )
                 data = pd.read_parquet(rep_file)
-                processed_data = self.peak_detector.prepare_data(data)
-                peaks = self.peak_detector.detect_peaks(processed_data)
-                
-                # Stocker le nombre de pics avant clustering
-                initial_peak_counts[rep_file.stem] = len(peaks)
-                
-                # Clustering uniquement
-                clustered_peaks = self.peak_detector.cluster_peaks(peaks)
-                all_peaks[rep_file.stem] = clustered_peaks
+                self._log_memory(
+                    f"{rep_file.stem} après lecture Parquet"
+                )
+
+                processed_data = (
+                    self.peak_detector.prepare_data(data)
+                )
+
+                # Le DataFrame brut n’est plus nécessaire
+                # après la préparation.
+                del data
+                gc.collect()
+
+                self._log_memory(
+                    f"{rep_file.stem} après préparation"
+                )
+
+                if (
+                    processed_data is None
+                    or processed_data.empty
+                ):
+                    print(
+                        "   ⚠ Aucune donnée MS1 préparée pour "
+                        f"{rep_file.stem}"
+                    )
+                    del processed_data
+                    gc.collect()
+                    continue
+
+                peaks = self.peak_detector.detect_peaks(
+                    processed_data
+                )
+
+                # La table préparée n’est plus nécessaire
+                # après la détection.
+                del processed_data
+                gc.collect()
+
+                self._log_memory(
+                    f"{rep_file.stem} après détection"
+                )
+
+                initial_peak_counts[
+                    rep_file.stem
+                ] = len(peaks)
+
+                clustered_peaks = (
+                    self.peak_detector.cluster_peaks(peaks)
+                )
+
+                # Ne pas conserver simultanément les pics
+                # non clusterisés et clusterisés.
+                del peaks
+                gc.collect()
+
+                self._log_memory(
+                    f"{rep_file.stem} après clustering"
+                )
+
+                all_peaks[
+                    rep_file.stem
+                ] = clustered_peaks
                 
                 print(f"   ✓ {rep_file.stem}:")
                 print(f"      - Pics initiaux: {initial_peak_counts[rep_file.stem]}")

@@ -1,6 +1,12 @@
 # scripts/visualization/plotting.py
 # -*- coding:utf-8 -*-
 
+import matplotlib
+
+# Le sidecar Tauri fonctionne sans serveur graphique.
+# Le backend doit être sélectionné avant pyplot.
+matplotlib.use("Agg")
+
 import matplotlib.pyplot as plt
 import pandas as pd
 import seaborn as sns
@@ -13,30 +19,86 @@ from typing import Union, Tuple, Dict, List
 from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
-def get_molecules_per_sample(merged_df: pd.DataFrame, confidence_level: int = None) -> pd.DataFrame:
+def get_molecules_per_sample(
+    merged_df: pd.DataFrame,
+    confidence_level: int = None,
+) -> pd.DataFrame:
     """
     Compte les molécules uniques par échantillon.
+
+    Retourne également les échantillons ayant zéro molécule
+    afin que les graphiques restent valides.
     """
-    # Filtrer par niveau de confiance si spécifié
+    required_columns = {
+        "samples",
+        "match_name",
+        "confidence_level",
+    }
+    missing = required_columns.difference(merged_df.columns)
+
+    if missing:
+        raise ValueError(
+            "Colonnes absentes de features_complete.parquet: "
+            + ", ".join(sorted(missing))
+        )
+
+    all_samples = sorted({
+        sample.strip()
+        for value in merged_df["samples"].dropna()
+        for sample in str(value).split(",")
+        if sample.strip()
+    })
+
+    selected_df = merged_df
+
     if confidence_level is not None:
-        merged_df = merged_df[merged_df['confidence_level'] == confidence_level]
-    
-    # Créer un DataFrame avec une ligne par couple molécule-échantillon
-    all_sample_molecules = []
-    for _, row in merged_df.iterrows():
-        samples = row['samples'].split(',')
-        for sample in samples:
-            all_sample_molecules.append({
-                'sample': sample,
-                'molecule': row['match_name']
-            })
-    
-    df_expanded = pd.DataFrame(all_sample_molecules)
-    
-    # Compter les molécules uniques par échantillon
-    molecule_counts = df_expanded.groupby('sample')['molecule'].nunique().reset_index()
-    molecule_counts.columns = ['sample', 'n_molecules']
-    
+        selected_df = merged_df[
+            merged_df["confidence_level"] == confidence_level
+        ]
+
+    rows = []
+
+    for _, row in selected_df.iterrows():
+        molecule = row["match_name"]
+        samples_value = row["samples"]
+
+        if pd.isna(molecule) or pd.isna(samples_value):
+            continue
+
+        molecule = str(molecule).strip()
+
+        if not molecule:
+            continue
+
+        for sample in str(samples_value).split(","):
+            sample = sample.strip()
+
+            if sample:
+                rows.append({
+                    "sample": sample,
+                    "molecule": molecule,
+                })
+
+    df_expanded = pd.DataFrame(
+        rows,
+        columns=["sample", "molecule"],
+    )
+
+    if df_expanded.empty:
+        return pd.DataFrame({
+            "sample": all_samples,
+            "n_molecules": [0] * len(all_samples),
+        })
+
+    molecule_counts = (
+        df_expanded
+        .groupby("sample")["molecule"]
+        .nunique()
+        .reindex(all_samples, fill_value=0)
+        .rename("n_molecules")
+        .reset_index()
+    )
+
     return molecule_counts
 
 def plot_unique_molecules_per_sample(output_dir: Union[str, Path]) -> plt.Figure:
@@ -95,106 +157,264 @@ def plot_level1_molecules_per_sample(output_dir: Union[str, Path]) -> plt.Figure
         print(f"Erreur détaillée lors de la création du graphique: {str(e)}")
         raise
 
-def create_similarity_matrix(merged_df: pd.DataFrame) -> pd.DataFrame:
+def create_similarity_matrix(
+    merged_df: pd.DataFrame,
+) -> pd.DataFrame:
     """
-    Crée une matrice de similarité basée sur les molécules uniques communes.
+    Crée une matrice de similarité de Jaccard.
+
+    Les cas sans identification et à un seul échantillon
+    sont pris en charge explicitement.
     """
-    # Créer un DataFrame avec une ligne par couple molécule-échantillon
-    all_sample_molecules = []
+    required_columns = {"samples", "match_name"}
+    missing = required_columns.difference(merged_df.columns)
+
+    if missing:
+        raise ValueError(
+            "Colonnes absentes de features_complete.parquet: "
+            + ", ".join(sorted(missing))
+        )
+
+    all_samples = sorted({
+        sample.strip()
+        for value in merged_df["samples"].dropna()
+        for sample in str(value).split(",")
+        if sample.strip()
+    })
+
+    rows = []
+
     for _, match in merged_df.iterrows():
-        samples = match['samples'].split(',')
-        for sample in samples:
-            all_sample_molecules.append({
-                'sample': sample,
-                'molecule': match['match_name']
-            })
-    
-    df_expanded = pd.DataFrame(all_sample_molecules)
-    
-    # Créer une matrice binaire échantillons x molécules
-    molecule_matrix = pd.crosstab(
-        df_expanded['sample'],
-        df_expanded['molecule']
-    ).astype(float)
-    
-    # Calculer la matrice de similarité de Jaccard
+        molecule = match["match_name"]
+        samples_value = match["samples"]
+
+        if pd.isna(molecule) or pd.isna(samples_value):
+            continue
+
+        molecule = str(molecule).strip()
+
+        if not molecule:
+            continue
+
+        for sample in str(samples_value).split(","):
+            sample = sample.strip()
+
+            if sample:
+                rows.append({
+                    "sample": sample,
+                    "molecule": molecule,
+                })
+
+    if not all_samples:
+        return pd.DataFrame(dtype=float)
+
+    df_expanded = pd.DataFrame(
+        rows,
+        columns=["sample", "molecule"],
+    )
+
+    if df_expanded.empty:
+        matrix = pd.DataFrame(
+            0.0,
+            index=all_samples,
+            columns=all_samples,
+            dtype=float,
+        )
+        np.fill_diagonal(matrix.values, 100.0)
+        return matrix
+
+    molecule_matrix = (
+        pd.crosstab(
+            df_expanded["sample"],
+            df_expanded["molecule"],
+        )
+        .reindex(all_samples, fill_value=0)
+        .astype(float)
+    )
+
     similarity_matrix = pd.DataFrame(
         0.0,
-        index=molecule_matrix.index,
-        columns=molecule_matrix.index,
-        dtype=float
+        index=all_samples,
+        columns=all_samples,
+        dtype=float,
     )
-    
-    for idx1 in molecule_matrix.index:
-        for idx2 in molecule_matrix.index:
-            vec1 = molecule_matrix.loc[idx1] > 0
-            vec2 = molecule_matrix.loc[idx2] > 0
-            intersection = (vec1 & vec2).sum()
-            union = (vec1 | vec2).sum()
+
+    for sample_1 in all_samples:
+        for sample_2 in all_samples:
+            vector_1 = molecule_matrix.loc[sample_1] > 0
+            vector_2 = molecule_matrix.loc[sample_2] > 0
+
+            intersection = (vector_1 & vector_2).sum()
+            union = (vector_1 | vector_2).sum()
+
             if union > 0:
-                similarity = (intersection / union) * 100
-                similarity_matrix.loc[idx1, idx2] = float(similarity)
-    
+                similarity_matrix.loc[
+                    sample_1,
+                    sample_2,
+                ] = float(intersection / union * 100)
+            elif sample_1 == sample_2:
+                similarity_matrix.loc[
+                    sample_1,
+                    sample_2,
+                ] = 100.0
+
     return similarity_matrix
 
-def plot_sample_similarity_heatmap(output_dir: Union[str, Path]) -> plt.Figure:
+def plot_sample_similarity_heatmap(
+    output_dir: Union[str, Path],
+) -> plt.Figure:
     """Génère une heatmap de similarité entre échantillons."""
     try:
-        merged_df = pd.read_parquet(Path(output_dir) / "feature_matrix" / "features_complete.parquet")
+        merged_df = pd.read_parquet(
+            Path(output_dir)
+            / "feature_matrix"
+            / "features_complete.parquet"
+        )
         similarity_matrix = create_similarity_matrix(merged_df)
-        
-        similarity_array = similarity_matrix.to_numpy(dtype=float)
-        linkage = hierarchy.linkage(pdist(similarity_array), method='average')
-        
-        plt.figure(figsize=(12, 10))
-        g = sns.clustermap(similarity_matrix,
-                          cmap='YlOrRd',
-                          row_linkage=linkage,
-                          col_linkage=linkage,
-                          annot=True,
-                          fmt='.1f',
-                          vmin=0,
-                          vmax=100)
-        
-        plt.title("Similarité entre échantillons (%)")
-        return g.figure
 
-    except Exception as e:
-        print(f"Erreur lors de la création de la heatmap: {str(e)}")
+        if similarity_matrix.empty:
+            raise ValueError(
+                "Aucun échantillon disponible pour la heatmap"
+            )
+
+        if len(similarity_matrix.index) < 2:
+            figure, axis = plt.subplots(figsize=(8, 6))
+            sns.heatmap(
+                similarity_matrix,
+                cmap="YlOrRd",
+                annot=True,
+                fmt=".1f",
+                vmin=0,
+                vmax=100,
+                ax=axis,
+            )
+            axis.set_title(
+                "Similarité entre échantillons (%)"
+            )
+            figure.tight_layout()
+            return figure
+
+        similarity_array = similarity_matrix.to_numpy(
+            dtype=float
+        )
+        linkage = hierarchy.linkage(
+            pdist(similarity_array),
+            method="average",
+        )
+
+        grid = sns.clustermap(
+            similarity_matrix,
+            cmap="YlOrRd",
+            row_linkage=linkage,
+            col_linkage=linkage,
+            annot=True,
+            fmt=".1f",
+            vmin=0,
+            vmax=100,
+            figsize=(12, 10),
+        )
+        grid.figure.suptitle(
+            "Similarité entre échantillons (%)",
+            y=1.02,
+        )
+        return grid.figure
+
+    except Exception as error:
+        print(
+            "Erreur lors de la création de la heatmap: "
+            f"{error}"
+        )
         raise
 
-def plot_sample_similarity_heatmap_by_confidence(output_dir: Union[str, Path], 
-                                               confidence_levels: List[int],
-                                               title_suffix: str = "") -> plt.Figure:
-    """Génère une heatmap de similarité pour des niveaux de confiance spécifiques."""
+def plot_sample_similarity_heatmap_by_confidence(
+    output_dir: Union[str, Path],
+    confidence_levels: List[int],
+    title_suffix: str = "",
+) -> plt.Figure:
+    """
+    Génère une heatmap pour des niveaux de confiance donnés.
+    """
     try:
-        merged_df = pd.read_parquet(Path(output_dir) / "feature_matrix" / "features_complete.parquet")
-        
-        # Filtrer par niveaux de confiance
-        filtered_df = merged_df[merged_df['confidence_level'].isin(confidence_levels)]
-        
-        similarity_matrix = create_similarity_matrix(filtered_df)
-        
-        similarity_array = similarity_matrix.to_numpy(dtype=float)
-        linkage = hierarchy.linkage(pdist(similarity_array), method='average')
-        
-        plt.figure(figsize=(12, 10))
-        g = sns.clustermap(similarity_matrix,
-                          cmap='YlOrRd',
-                          row_linkage=linkage,
-                          col_linkage=linkage,
-                          annot=True,
-                          fmt='.1f',
-                          vmin=0,
-                          vmax=100)
-        
-        confidence_text = f"niveau{'s' if len(confidence_levels) > 1 else ''} {', '.join(map(str, confidence_levels))}"
-        plt.suptitle(f"Similarité entre échantillons (%) - {confidence_text}{title_suffix}", y=1.02)
-        
-        return g.figure
+        merged_df = pd.read_parquet(
+            Path(output_dir)
+            / "feature_matrix"
+            / "features_complete.parquet"
+        )
 
-    except Exception as e:
-        print(f"Erreur lors de la création de la heatmap: {str(e)}")
+        filtered_df = merged_df[
+            merged_df["confidence_level"].isin(
+                confidence_levels
+            )
+        ].copy()
+
+        # Conserver l’univers des échantillons même lorsque
+        # le filtre ne retourne aucune identification.
+        if filtered_df.empty:
+            filtered_df = merged_df[
+                ["samples", "match_name"]
+            ].copy()
+            filtered_df["match_name"] = pd.NA
+
+        similarity_matrix = create_similarity_matrix(
+            filtered_df
+        )
+
+        if similarity_matrix.empty:
+            raise ValueError(
+                "Aucun échantillon disponible pour la heatmap"
+            )
+
+        confidence_text = (
+            f"niveau{'s' if len(confidence_levels) > 1 else ''} "
+            f"{', '.join(map(str, confidence_levels))}"
+        )
+        title = (
+            "Similarité entre échantillons (%) - "
+            f"{confidence_text}{title_suffix}"
+        )
+
+        if len(similarity_matrix.index) < 2:
+            figure, axis = plt.subplots(figsize=(8, 6))
+            sns.heatmap(
+                similarity_matrix,
+                cmap="YlOrRd",
+                annot=True,
+                fmt=".1f",
+                vmin=0,
+                vmax=100,
+                ax=axis,
+            )
+            axis.set_title(title)
+            figure.tight_layout()
+            return figure
+
+        similarity_array = similarity_matrix.to_numpy(
+            dtype=float
+        )
+        linkage = hierarchy.linkage(
+            pdist(similarity_array),
+            method="average",
+        )
+
+        grid = sns.clustermap(
+            similarity_matrix,
+            cmap="YlOrRd",
+            row_linkage=linkage,
+            col_linkage=linkage,
+            annot=True,
+            fmt=".1f",
+            vmin=0,
+            vmax=100,
+            figsize=(12, 10),
+        )
+        grid.figure.suptitle(title, y=1.02)
+        return grid.figure
+
+    except Exception as error:
+        print(
+            "Erreur lors de la création de la heatmap: "
+            f"{error}"
+        )
         raise
 
 def plot_level1_molecule_distribution_bubble(output_dir: Union[str, Path], top_n: int = 20) -> plt.Figure:
@@ -290,58 +510,153 @@ def plot_level1_molecule_distribution_bubble(output_dir: Union[str, Path], top_n
         print(f"Erreur lors de la création du bubble plot: {str(e)}")
         raise
 
-def plot_tics_interactive(input_dir: Union[str, Path], output_dir: Union[str, Path]) -> None:
-    """Crée un plot interactif des TIC MS1."""
+def plot_tics_interactive(
+    input_dir: Union[str, Path],
+    output_dir: Union[str, Path],
+) -> None:
+    """
+    Crée les TIC MS1 par agrégation directe des Parquet
+    avec DuckDB.
+
+    Seules les colonnes utiles sont lues. Le filtre MS1 et
+    l’agrégation sont exécutés en parallèle par DuckDB avant
+    le transfert du petit résultat final vers pandas.
+    """
+    import os
+    import duckdb
+
+    input_dir = Path(input_dir)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    sample_files = sorted(
+        input_dir.glob("*.parquet")
+    )
+
+    if not sample_files:
+        print(
+            "   ℹ TIC ignoré : aucun Parquet échantillon "
+            f"dans {input_dir}."
+        )
+        return
+
+    figure = go.Figure()
+    trace_count = 0
+
+    connection = duckdb.connect(
+        database=":memory:"
+    )
+
     try:
-        tics = {}
-        for file_path in Path(input_dir).glob("*.parquet"):
-            data = pd.read_parquet(file_path)
-            tic = (data[data['mslevel'] == "1"]
-                  .groupby(['rt', 'scanid'])['intensity']
-                  .sum()
-                  .reset_index()
-                  .sort_values('rt'))
-            tics[file_path.stem] = tic
-        
-        if not tics:
-            print("Aucun TIC calculé")
-            return
-        
-        fig = go.Figure()
-        for sample_name, tic_data in tics.items():
-            fig.add_trace(
+        # Garde-fous adaptés au sidecar desktop.
+        connection.execute(
+            "SET memory_limit = '1GB'"
+        )
+        connection.execute(
+            f"SET threads = {min(4, os.cpu_count() or 1)}"
+        )
+
+        for file_path in sample_files:
+            try:
+                tic = connection.execute(
+                    """
+                    SELECT
+                        rt,
+                        scanid,
+                        SUM(intensity) AS intensity
+                    FROM read_parquet(?)
+                    WHERE mslevel = '1'
+                    GROUP BY rt, scanid
+                    ORDER BY rt
+                    """,
+                    [str(file_path)],
+                ).fetch_df()
+            except Exception as error:
+                print(
+                    "   ⚠ TIC ignoré pour "
+                    f"{file_path.stem} : {error}"
+                )
+                continue
+
+            if tic.empty:
+                print(
+                    "   ℹ Aucun scan MS1 exploitable pour "
+                    f"{file_path.stem}."
+                )
+                continue
+
+            figure.add_trace(
                 go.Scatter(
-                    x=tic_data['rt'],
-                    y=tic_data['intensity'],
-                    name=sample_name,
-                    mode='lines',
-                    line=dict(width=1),
+                    x=tic["rt"],
+                    y=tic["intensity"],
+                    name=file_path.stem,
+                    mode="lines",
+                    line={"width": 1},
                     hovertemplate=(
-                        f"<b>{sample_name}</b><br>" +
-                        "RT: %{x:.2f} min<br>" +
-                        "Intensité: %{y:,.0f}<br>" +
+                        f"<b>{file_path.stem}</b><br>"
+                        "RT: %{x:.2f} min<br>"
+                        "Intensité: %{y:,.0f}<br>"
                         "<extra></extra>"
-                    )
+                    ),
                 )
             )
-        
-        fig.update_layout(
-            title="TIC MS1",
-            xaxis_title="Temps de rétention (min)",
-            yaxis_title="Intensité",
-            template='plotly_white',
+            trace_count += 1
+
+            del tic
+
+    finally:
+        connection.close()
+
+    if trace_count == 0:
+        print(
+            "   ℹ TIC ignoré : aucune donnée MS1 "
+            "exploitable."
+        )
+        return
+
+    figure.update_layout(
+        title="TIC MS1",
+        xaxis_title="Temps de rétention (min)",
+        yaxis_title="Intensité",
+        template="plotly_white",
+        width=1200,
+        height=600,
+        showlegend=True,
+        hovermode="x unified",
+    )
+
+    html_path = (
+        output_dir / "tic_ms1_comparison.html"
+    )
+    png_path = (
+        output_dir / "tic_ms1_comparison.png"
+    )
+
+    figure.write_html(
+        html_path,
+        include_plotlyjs=True,
+        full_html=True,
+    )
+
+    try:
+        figure.write_image(
+            png_path,
             width=1200,
             height=600,
-            showlegend=True,
-            hovermode='x unified'
+            scale=2,
         )
-        
-        fig.write_html(Path(output_dir) / "tic_ms1_comparison.html")
-        fig.write_image(Path(output_dir) / "tic_ms1_comparison.png")
+    except Exception as error:
+        # Le HTML interactif reste pleinement utilisable
+        # lorsque Kaleido n’est pas installé.
+        print(
+            "   ⚠ Aperçu PNG du TIC non généré : "
+            f"{error}"
+        )
 
-    except Exception as e:
-        print(f"Erreur lors de la création du TIC: {str(e)}")
-        raise
+    print(
+        "   ✓ TIC MS1 généré pour "
+        f"{trace_count} fichier(s)."
+    )
 
 def analyze_sample_clusters(merged_df: pd.DataFrame, n_clusters: int = 3) -> Dict:
     """
@@ -669,27 +984,70 @@ def plot_categories_pie_charts(output_dir: Union[str, Path]) -> None:
 
 def analyze_categories(output_dir: Path) -> None:
     """
-    Analyse et sauvegarde toutes les visualisations des catégories.
+    Analyse et sauvegarde les visualisations de catégories.
+
+    L’absence de catégories pour un niveau de confiance est
+    un résultat scientifique valide et non une erreur globale.
     """
+    distributions = [
+        (
+            [1],
+            " - Niveau 1",
+            "categories_distribution_level1.png",
+        ),
+        (
+            [1, 2],
+            " - Niveaux 1-2",
+            "categories_distribution_level12.png",
+        ),
+        (
+            [1, 2, 3],
+            " - Niveaux 1-2-3",
+            "categories_distribution_level123.png",
+        ),
+    ]
+
+    generated_count = 0
+
+    for levels, suffix, filename in distributions:
+        try:
+            figure = plot_categories_distribution_by_level(
+                output_dir,
+                levels,
+                suffix,
+            )
+        except ValueError as error:
+            if "Aucune donnée de catégorie trouvée" not in str(error):
+                raise
+
+            print(
+                "   ℹ Graphique des catégories ignoré pour "
+                f"les niveaux {levels} : aucune donnée."
+            )
+            continue
+
+        try:
+            figure.savefig(
+                output_dir / filename,
+                bbox_inches="tight",
+                dpi=300,
+            )
+            generated_count += 1
+        finally:
+            plt.close(figure)
+
     try:
-        # Générer les distributions pour différents niveaux
-        fig1 = plot_categories_distribution_by_level(output_dir, [1], " - Niveau 1")
-        fig1.savefig(output_dir / "categories_distribution_level1.png", bbox_inches='tight', dpi=300)
-        plt.close(fig1)
-
-        fig2 = plot_categories_distribution_by_level(output_dir, [1, 2], " - Niveaux 1-2")
-        fig2.savefig(output_dir / "categories_distribution_level12.png", bbox_inches='tight', dpi=300)
-        plt.close(fig2)
-
-        fig3 = plot_categories_distribution_by_level(output_dir, [1, 2, 3], " - Niveaux 1-2-3")
-        fig3.savefig(output_dir / "categories_distribution_level123.png", bbox_inches='tight', dpi=300)
-        plt.close(fig3)
-
-        # Générer les camemberts
         plot_categories_pie_charts(output_dir)
-        
-        print(f"   ✓ Visualisations des catégories sauvegardées dans {output_dir}")
-        
-    except Exception as e:
-        print(f"Erreur lors de l'analyse des catégories: {str(e)}")
-        raise
+    except ValueError as error:
+        if "Aucune donnée" not in str(error):
+            raise
+
+        print(
+            "   ℹ Camemberts des catégories ignorés : "
+            "aucune donnée exploitable."
+        )
+
+    print(
+        "   ✓ Analyse des catégories terminée "
+        f"({generated_count} distribution(s) générée(s))."
+    )

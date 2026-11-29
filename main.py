@@ -12,7 +12,13 @@ from io import StringIO
 import sys
 import time
 from tqdm import tqdm
-import matplotlib.pyplot as plt 
+import matplotlib
+
+# Le sidecar Tauri fonctionne sans serveur graphique.
+# Le backend doit être défini avant l’import de pyplot.
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
 from typing import Any, Callable, Dict, List, Optional, Union
 import psutil
 
@@ -200,8 +206,36 @@ def generate_level1_molecules(output_dir: Path):
     plt.close(fig)
 
 def generate_bubble_plot(output_dir: Path):
-    fig = plot_level1_molecule_distribution_bubble(output_dir)
-    fig.savefig(output_dir / "level1_molecule_distribution_bubble.png", bbox_inches='tight', dpi=300)
+    features_file = (
+        output_dir
+        / "feature_matrix"
+        / "features_complete.parquet"
+    )
+    features = pd.read_parquet(
+        features_file,
+        columns=["confidence_level"],
+    )
+
+    level1_count = int(
+        (features["confidence_level"] == 1).sum()
+    )
+
+    if level1_count == 0:
+        print(
+            "   ℹ Bubble plot niveau 1 ignoré : "
+            "aucune identification de niveau 1."
+        )
+        return
+
+    fig = plot_level1_molecule_distribution_bubble(
+        output_dir
+    )
+    fig.savefig(
+        output_dir
+        / "level1_molecule_distribution_bubble.png",
+        bbox_inches="tight",
+        dpi=300,
+    )
     plt.close(fig)
 
 def generate_similarity_heatmap(output_dir: Path):
@@ -237,7 +271,10 @@ def generate_level123_heatmap(output_dir: Path):
     plt.close(fig)
 
 def generate_tics(output_dir: Path):
-    plot_tics_interactive(Path("data/input/samples"), output_dir)
+    plot_tics_interactive(
+        Config.PATHS.INPUT_SAMPLES,
+        output_dir,
+    )
 
 def generate_visualizations(output_dir: Path) -> None:
     """Génère toutes les visualisations de la pipeline en parallèle."""
@@ -258,8 +295,8 @@ def generate_visualizations(output_dir: Path) -> None:
             (generate_similarity_heatmap, output_dir),
             (generate_level1_heatmap, output_dir),
             (generate_level12_heatmap, output_dir),
-            (generate_level123_heatmap, output_dir)
-            #,(generate_tics, output_dir)
+            (generate_level123_heatmap, output_dir),
+            (generate_tics, output_dir),
         ]
 
         # Exécution parallèle des tâches
@@ -536,10 +573,10 @@ def print_final_stats(results: Dict[str, SampleResult]) -> None:
 
 PIPELINE_STEPS = (
     "calibration",
-    "identification",
     "file_discovery",
     "blanks",
     "samples",
+    "identification",
     "feature_alignment",
     "visualizations",
     "similarities",
@@ -774,7 +811,7 @@ def execute_identification_step(
         step="identification",
         status="running",
         message="Chargement de la base d'identification",
-        progress=0.12,
+        progress=0.62,
     )
 
     database_file = (

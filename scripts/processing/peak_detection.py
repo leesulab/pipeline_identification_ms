@@ -31,28 +31,115 @@ class PeakDetector:
             Optional[pd.DataFrame]: Données préparées ou None si échec
         """
         try:
-            df['mslevel'] = df['mslevel'].astype(int)
-            data = df[df['mslevel'] == 1].copy()
+            required_columns = {
+                "mslevel",
+                "mz",
+                "intensity",
+                "rt",
+                "dt",
+            }
 
-            if len(data) == 0:
-                self.logger.warning("Aucune donnée MS1 trouvée.")
+            missing_columns = sorted(
+                required_columns - set(df.columns)
+            )
+
+            if missing_columns:
+                raise ValueError(
+                    "Colonnes requises absentes : "
+                    + ", ".join(missing_columns)
+                )
+
+            ms1_mask = pd.to_numeric(
+                df["mslevel"],
+                errors="coerce",
+            ).eq(1)
+
+            # Ne copier que les quatre colonnes réellement
+            # utilisées par DEIMoS.
+            data = df.loc[
+                ms1_mask,
+                [
+                    "mz",
+                    "intensity",
+                    "dt",
+                    "rt",
+                ],
+            ].copy()
+
+            if data.empty:
+                self.logger.warning(
+                    "Aucune donnée MS1 trouvée."
+                )
                 return None
 
-            for col in ['mz', 'intensity', 'rt', 'dt']:
-                data[col] = data[col].astype(float)
+            data = data.rename(
+                columns={
+                    "rt": "retention_time",
+                    "dt": "drift_time",
+                }
+            )
 
-            data = data.rename(columns={
-                'rt': 'retention_time',
-                'dt': 'drift_time',
-                'intensity': 'intensity',
-                'scanid': 'scanId'
-            })
+            columns = [
+                "mz",
+                "intensity",
+                "drift_time",
+                "retention_time",
+            ]
 
-            columns = ['mz', 'intensity', 'drift_time', 'retention_time']
-            data = data[columns]
-            data = data.replace([np.inf, -np.inf], np.nan).dropna()
+            for column in columns:
+                data[column] = pd.to_numeric(
+                    data[column],
+                    errors="coerce",
+                ).astype(np.float32)
 
-            self.logger.info(f"Shape après préparation : {data.shape}")
+            finite_mask = np.isfinite(
+                data[columns].to_numpy(
+                    dtype=np.float32,
+                    copy=False,
+                )
+            ).all(axis=1)
+
+            if not finite_mask.all():
+                removed_count = int(
+                    (~finite_mask).sum()
+                )
+
+                self.logger.info(
+                    "Suppression de %s point(s) "
+                    "non fini(s).",
+                    removed_count,
+                )
+
+                data = data.loc[
+                    finite_mask,
+                    columns,
+                ].copy()
+
+            data.reset_index(
+                drop=True,
+                inplace=True,
+            )
+
+            memory_mb = (
+                data.memory_usage(
+                    index=True,
+                    deep=True,
+                ).sum()
+                / 1024**2
+            )
+
+            self.logger.info(
+                "Shape après préparation : %s ; "
+                "mémoire DataFrame : %.1f Mio ; "
+                "types : %s",
+                data.shape,
+                memory_mb,
+                {
+                    column: str(data[column].dtype)
+                    for column in columns
+                },
+            )
+
             return data
 
         except Exception as e:
