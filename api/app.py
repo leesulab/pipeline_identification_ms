@@ -39,6 +39,10 @@ from api.sample_scatter import (
     DEFAULT_MAX_POINTS,
     build_sample_scatter,
 )
+from api.sample_similarity import (
+    DEFAULT_CONFIDENCE_LEVELS,
+    build_sample_jaccard_matrix,
+)
 from api.table_preview import (
     DEFAULT_LIMIT,
     preview_table,
@@ -218,6 +222,17 @@ class SampleScatterResponse(BaseModel):
     returned_count: int
     truncated: bool
     points: List[SampleScatterPoint]
+
+
+class SampleJaccardResponse(BaseModel):
+    """Matrice de Jaccard entre échantillons."""
+
+    confidence_levels: List[int]
+    samples: List[str]
+    molecule_counts: Dict[str, int]
+    matrix: List[List[float]]
+    intersection_counts: List[List[int]]
+    union_counts: List[List[int]]
 
 
 class IdentificationSummaryResponse(BaseModel):
@@ -919,6 +934,97 @@ def preview_job_table(
         ) from error
 
     return TablePreviewResponse(**preview)
+
+
+@app.get(
+    "/api/v1/jobs/{job_id}/results/sample-jaccard",
+    response_model=SampleJaccardResponse,
+    tags=["Résultats"],
+)
+def get_job_sample_jaccard(
+    job_id: str,
+    confidence_levels: Optional[str] = None,
+    samples: Optional[str] = None,
+) -> SampleJaccardResponse:
+    """
+    Calcule la similarité moléculaire entre échantillons.
+
+    Les listes sont transmises sous forme de valeurs séparées
+    par des virgules. Les niveaux 1, 2 et 3 sont utilisés par
+    défaut.
+    """
+    try:
+        job = read_job(job_id)
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+
+    selected_levels = DEFAULT_CONFIDENCE_LEVELS
+
+    if confidence_levels:
+        try:
+            selected_levels = [
+                int(value.strip())
+                for value in confidence_levels.split(",")
+                if value.strip()
+            ]
+        except ValueError as error:
+            raise HTTPException(
+                status_code=(
+                    status.HTTP_422_UNPROCESSABLE_ENTITY
+                ),
+                detail=(
+                    "confidence_levels doit contenir "
+                    "des entiers séparés par des virgules."
+                ),
+            ) from error
+
+    selected_samples = (
+        [
+            value.strip()
+            for value in samples.split(",")
+            if value.strip()
+        ]
+        if samples
+        else None
+    )
+
+    features_file = (
+        Path(job["working_dir"])
+        / "data"
+        / "output"
+        / "feature_matrix"
+        / "features_complete.parquet"
+    )
+
+    try:
+        result = build_sample_jaccard_matrix(
+            features_file,
+            confidence_levels=selected_levels,
+            selected_samples=selected_samples,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    except Exception as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Impossible de calculer la similarité "
+                f"de Jaccard : {error}"
+            ),
+        ) from error
+
+    return SampleJaccardResponse(**result)
 
 
 @app.get(
