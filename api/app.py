@@ -35,6 +35,10 @@ from api.result_manifest import (
 from api.result_summary import (
     summarize_identified_features,
 )
+from api.sample_scatter import (
+    DEFAULT_MAX_POINTS,
+    build_sample_scatter,
+)
 from api.table_preview import (
     DEFAULT_LIMIT,
     preview_table,
@@ -192,6 +196,28 @@ class SampleIdentificationStatistics(BaseModel):
     feature_identification_rate: float
     identified_row_count: int
     median_global_score: Optional[float]
+
+
+class SampleScatterPoint(BaseModel):
+    """Feature représentée dans un graphique d’échantillon."""
+
+    feature_idx: int
+    mz: float
+    retention_time: float
+    intensity: float
+    confidence_level: Optional[int] = None
+    match_name: Optional[str] = None
+    global_score: Optional[float] = None
+
+
+class SampleScatterResponse(BaseModel):
+    """Série bornée destinée aux graphiques interactifs."""
+
+    sample_name: str
+    source_count: int
+    returned_count: int
+    truncated: bool
+    points: List[SampleScatterPoint]
 
 
 class IdentificationSummaryResponse(BaseModel):
@@ -893,6 +919,64 @@ def preview_job_table(
         ) from error
 
     return TablePreviewResponse(**preview)
+
+
+@app.get(
+    "/api/v1/jobs/{job_id}/results/sample-scatter",
+    response_model=SampleScatterResponse,
+    tags=["Résultats"],
+)
+def get_job_sample_scatter(
+    job_id: str,
+    sample_name: str,
+    max_points: int = DEFAULT_MAX_POINTS,
+) -> SampleScatterResponse:
+    """
+    Retourne les features d’un échantillon pour les
+    graphiques m/z et temps de rétention.
+    """
+    try:
+        job = read_job(job_id)
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+
+    features_file = (
+        Path(job["working_dir"])
+        / "data"
+        / "output"
+        / "feature_matrix"
+        / "features_complete.parquet"
+    )
+
+    try:
+        scatter = build_sample_scatter(
+            features_file,
+            sample_name=sample_name,
+            max_points=max_points,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+    except Exception as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Impossible de préparer les graphiques "
+                f"de l’échantillon : {error}"
+            ),
+        ) from error
+
+    return SampleScatterResponse(**scatter)
 
 
 @app.get(
