@@ -65,20 +65,80 @@ class CompoundIdentifier:
             self.logger.error(f"Erreur lors du chargement de la base de données : {str(e)}")
             raise
 
-    def _convert_peaks_string_to_list(self, peaks_str: str) -> list:
+    def _convert_peaks_string_to_list(self, peaks_value) -> list:
+        """
+        Normalise un spectre MS2 en liste de nombres flottants.
+
+        La base HDF peut contenir des listes, des tableaux NumPy,
+        des tuples ou des chaînes. Le test des valeurs manquantes
+        ne doit jamais être appliqué directement à un tableau.
+        """
         try:
-            if pd.isna(peaks_str):
+            if peaks_value is None:
                 return []
-            if isinstance(peaks_str, list):
-                return peaks_str
-            if isinstance(peaks_str, str):
-                peaks_str = peaks_str.strip('[]')
-                if not peaks_str:
+
+            if isinstance(peaks_value, np.ndarray):
+                if peaks_value.size == 0:
                     return []
-                return [float(x) for x in peaks_str.split(',')]
-            return []
-        except Exception as e:
-            self.logger.warning(f"Erreur de conversion des pics: {str(e)}")
+
+                values = peaks_value.ravel().tolist()
+
+            elif isinstance(peaks_value, (list, tuple)):
+                if len(peaks_value) == 0:
+                    return []
+
+                values = list(peaks_value)
+
+            elif isinstance(peaks_value, str):
+                text = peaks_value.strip()
+
+                if (
+                    not text
+                    or text.lower() in {
+                        "none",
+                        "nan",
+                        "null",
+                        "[]",
+                    }
+                ):
+                    return []
+
+                text = text.strip("[]")
+                values = [
+                    value.strip()
+                    for value in text.split(",")
+                    if value.strip()
+                ]
+
+            elif pd.isna(peaks_value):
+                return []
+
+            else:
+                values = [peaks_value]
+
+            normalized = []
+
+            for value in values:
+                if value is None:
+                    continue
+
+                try:
+                    numeric = float(value)
+                except (TypeError, ValueError):
+                    continue
+
+                if np.isfinite(numeric):
+                    normalized.append(numeric)
+
+            return normalized
+
+        except Exception as error:
+            self.logger.warning(
+                "Erreur de conversion des pics MS2 "
+                "(type=%s) : %s",
+                type(peaks_value).__name__,
+                error,
+            )
             return []
 
     def find_matches_vectorized(self, peaks_df: pd.DataFrame, tolerances: Dict[str, float]) -> pd.DataFrame:

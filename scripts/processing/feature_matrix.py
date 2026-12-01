@@ -124,13 +124,67 @@ class FeatureProcessor:
         # Création de la matrice d'intensités
         intensity_matrix = pd.DataFrame(intensities, index=sample_names).fillna(0)
         
-        # Mapping des fichiers raw
-        raw_files = {
-            sample_dir.name: next(Path("data/input/samples").glob(f"{sample_dir.name}*.parquet"))
-            for sample_dir in samples_dir.glob("*")
-            if sample_dir.is_dir() and next(Path("data/input/samples").glob(f"{sample_dir.name}*.parquet"), None)
-        }
-        
+        # Résoudre les fichiers bruts depuis le dossier
+        # configuré du job, jamais depuis le dépôt courant.
+        raw_files = {}
+        missing_raw_samples = []
+
+        for sample_dir in sorted(
+            samples_dir.glob("*")
+        ):
+            if not sample_dir.is_dir():
+                continue
+
+            sample_name = sample_dir.name
+
+            exact_candidate = (
+                Config.PATHS.INPUT_SAMPLES
+                / f"{sample_name}.parquet"
+            )
+
+            if exact_candidate.is_file():
+                candidates = [exact_candidate]
+            else:
+                candidates = sorted(
+                    Config.PATHS.INPUT_SAMPLES.glob(
+                        f"{sample_name}"
+                        "_replicate_*.parquet"
+                    )
+                )
+
+            if not candidates:
+                missing_raw_samples.append(
+                    sample_name
+                )
+                continue
+
+            raw_files[sample_name] = candidates[0]
+
+            if len(candidates) > 1:
+                self.logger.warning(
+                    "Plusieurs fichiers bruts trouvés "
+                    "pour %s ; le premier réplicat sera "
+                    "utilisé pour l’extraction MS2 : %s",
+                    sample_name,
+                    candidates[0],
+                )
+
+        if missing_raw_samples:
+            raise FileNotFoundError(
+                "Fichier(s) brut(s) introuvable(s) "
+                "pour l’extraction MS2 : "
+                + ", ".join(missing_raw_samples)
+                + ". Dossier consulté : "
+                + str(Config.PATHS.INPUT_SAMPLES)
+            )
+
+        if not raw_files:
+            raise FileNotFoundError(
+                "Aucun fichier brut disponible pour "
+                "l’extraction MS2 dans "
+                f"{Config.PATHS.INPUT_SAMPLES}."
+            )
+
         return intensity_matrix, feature_df, raw_files
 
     def process_features(
@@ -189,53 +243,239 @@ class FeatureProcessor:
         feature_df: pd.DataFrame,
         ms2_data: Dict[str, pd.DataFrame]
     ) -> pd.DataFrame:
-        """Extrait les spectres MS2 de manière optimisée par échantillon."""
-        # Initialisation des colonnes MS2
-        feature_df['peaks_mz_ms2'] = [[] for _ in range(len(feature_df))]
-        feature_df['peaks_intensities_ms2'] = [[] for _ in range(len(feature_df))]
+        """
+        Extrait des spectres MS2 consensus par échantillon.
 
-        # Grouper les features par échantillon source
-        grouped_features = feature_df.groupby('source_sample')
+        Tous les fragments compris dans la fenêtre RT/DT sont
+        fusionnés par m/z arrondi. Les colonnes ms2_* décrivent
+        précisément la provenance du consensus.
+        """
+        feature_df = feature_df.copy()
 
-        for sample_name, group in tqdm(grouped_features, desc="Extraction MS2"):
+        row_count = len(feature_df)
+
+        feature_df['peaks_mz_ms2'] = [
+            [] for _ in range(row_count)
+        ]
+        feature_df['peaks_intensities_ms2'] = [
+            [] for _ in range(row_count)
+        ]
+
+        feature_df['ms2_scan_count'] = 0
+        feature_df['ms2_slice_count'] = 0
+        feature_df['ms2_fragment_count_raw'] = 0
+        feature_df['ms2_fragment_count_grouped'] = 0
+
+        feature_df['ms2_rt_min'] = float('nan')
+        feature_df['ms2_rt_max'] = float('nan')
+        feature_df['ms2_dt_min'] = float('nan')
+        feature_df['ms2_dt_max'] = float('nan')
+
+        feature_df['ms2_consensus'] = False
+
+        grouped_features = feature_df.groupby(
+            'source_sample'
+        )
+
+        for sample_name, group in tqdm(
+            grouped_features,
+            desc="Extraction MS2",
+        ):
             if sample_name not in ms2_data:
+                self.logger.warning(
+                    "Aucune donnée MS2 chargée pour "
+                    "l’échantillon %s.",
+                    sample_name,
+                )
                 continue
 
             sample_ms2 = ms2_data[sample_name]
-            
+
+            required_columns = {
+                'scanid',
+                'rt',
+                'dt',
+                'mz',
+                'intensity',
+            }
+
+            missing_columns = (
+                required_columns
+                - set(sample_ms2.columns)
+            )
+
+            if missing_columns:
+                raise ValueError(
+                    "Colonnes MS2 manquantes pour "
+                    f"{sample_name} : "
+                    + ", ".join(sorted(missing_columns))
+                )
+
             for idx, feature in group.iterrows():
-                rt_min = feature['source_rt'] - Config.MS2_EXTRACTION.rt_tolerance
-                rt_max = feature['source_rt'] + Config.MS2_EXTRACTION.rt_tolerance
-                dt_min = feature['source_dt'] - Config.MS2_EXTRACTION.dt_tolerance
-                dt_max = feature['source_dt'] + Config.MS2_EXTRACTION.dt_tolerance
+                rt_tolerance = (
+                    Config.MS2_EXTRACTION.rt_tolerance
+                )
+                dt_tolerance = (
+                    Config.MS2_EXTRACTION.dt_tolerance
+                )
 
-                # Extraire les spectres MS2 correspondants
-                ms2_window = sample_ms2[
-                    (sample_ms2['rt'].between(rt_min, rt_max)) &
-                    (sample_ms2['dt'].between(dt_min, dt_max))
-                ]
+                rt_min = (
+                    feature['source_rt']
+                    - rt_tolerance
+                )
+                rt_max = (
+                    feature['source_rt']
+                    + rt_tolerance
+                )
+                dt_min = (
+                    feature['source_dt']
+                    - dt_tolerance
+                )
+                dt_max = (
+                    feature['source_dt']
+                    + dt_tolerance
+                )
 
-                if not ms2_window.empty:
-                    # Traitement du spectre MS2
-                    ms2_window['mz_rounded'] = ms2_window['mz'].round(
-                        Config.MS2_EXTRACTION.mz_round_decimals
+                window_mask = (
+                    sample_ms2['rt'].between(
+                        rt_min,
+                        rt_max,
                     )
-                    spectrum = ms2_window.groupby('mz_rounded')['intensity'].sum().reset_index()
+                    & sample_ms2['dt'].between(
+                        dt_min,
+                        dt_max,
+                    )
+                )
 
-                    max_intensity = spectrum['intensity'].max()
-                    if max_intensity > 0:
-                        spectrum['intensity_normalized'] = (
-                            spectrum['intensity'] / max_intensity * 
-                            Config.MS2_EXTRACTION.intensity_scale
-                        ).round(0).astype(int)
-                        
-                        spectrum = spectrum.nlargest(
-                            Config.MS2_EXTRACTION.max_peaks,
-                            'intensity'
-                        )
-                        
-                        feature_df.at[idx, 'peaks_mz_ms2'] = spectrum['mz_rounded'].tolist()
-                        feature_df.at[idx, 'peaks_intensities_ms2'] = spectrum['intensity_normalized'].tolist()
+                ms2_window = sample_ms2.loc[
+                    window_mask,
+                    [
+                        'scanid',
+                        'rt',
+                        'dt',
+                        'mz',
+                        'intensity',
+                    ],
+                ].copy()
+
+                if ms2_window.empty:
+                    continue
+
+                raw_fragment_count = len(ms2_window)
+
+                scan_count = int(
+                    ms2_window['scanid'].nunique()
+                )
+
+                slice_count = int(
+                    ms2_window[
+                        ['scanid', 'rt', 'dt']
+                    ]
+                    .drop_duplicates()
+                    .shape[0]
+                )
+
+                feature_df.at[
+                    idx,
+                    'ms2_scan_count',
+                ] = scan_count
+
+                feature_df.at[
+                    idx,
+                    'ms2_slice_count',
+                ] = slice_count
+
+                feature_df.at[
+                    idx,
+                    'ms2_fragment_count_raw',
+                ] = raw_fragment_count
+
+                feature_df.at[
+                    idx,
+                    'ms2_rt_min',
+                ] = float(ms2_window['rt'].min())
+
+                feature_df.at[
+                    idx,
+                    'ms2_rt_max',
+                ] = float(ms2_window['rt'].max())
+
+                feature_df.at[
+                    idx,
+                    'ms2_dt_min',
+                ] = float(ms2_window['dt'].min())
+
+                feature_df.at[
+                    idx,
+                    'ms2_dt_max',
+                ] = float(ms2_window['dt'].max())
+
+                feature_df.at[
+                    idx,
+                    'ms2_consensus',
+                ] = (
+                    scan_count > 1
+                    or slice_count > 1
+                )
+
+                ms2_window['mz_rounded'] = (
+                    ms2_window['mz'].round(
+                        Config.MS2_EXTRACTION
+                        .mz_round_decimals
+                    )
+                )
+
+                spectrum = (
+                    ms2_window
+                    .groupby(
+                        'mz_rounded',
+                        as_index=False,
+                    )['intensity']
+                    .sum()
+                )
+
+                feature_df.at[
+                    idx,
+                    'ms2_fragment_count_grouped',
+                ] = len(spectrum)
+
+                max_intensity = spectrum[
+                    'intensity'
+                ].max()
+
+                if (
+                    pd.isna(max_intensity)
+                    or max_intensity <= 0
+                ):
+                    continue
+
+                spectrum[
+                    'intensity_normalized'
+                ] = (
+                    spectrum['intensity']
+                    / max_intensity
+                    * Config.MS2_EXTRACTION
+                    .intensity_scale
+                ).round(0).astype(int)
+
+                spectrum = spectrum.nlargest(
+                    Config.MS2_EXTRACTION.max_peaks,
+                    'intensity',
+                )
+
+                feature_df.at[
+                    idx,
+                    'peaks_mz_ms2',
+                ] = spectrum[
+                    'mz_rounded'
+                ].tolist()
+
+                feature_df.at[
+                    idx,
+                    'peaks_intensities_ms2',
+                ] = spectrum[
+                    'intensity_normalized'
+                ].tolist()
 
         return feature_df
 
@@ -276,10 +516,48 @@ class FeatureProcessor:
             )
             
             if not matches_for_feature.empty:
-                matches_for_feature['feature_idx'] = idx
-                matches_for_feature['peaks_mz_ms2'] = [feature['peaks_mz_ms2']] * len(matches_for_feature)
-                matches_for_feature['peaks_intensities_ms2'] = [feature['peaks_intensities_ms2']] * len(matches_for_feature)
-                all_matches.append(matches_for_feature)
+                matches_for_feature[
+                    'feature_idx'
+                ] = idx
+
+                ms2_columns = [
+                    'peaks_mz_ms2',
+                    'peaks_intensities_ms2',
+                    'ms2_scan_count',
+                    'ms2_slice_count',
+                    'ms2_fragment_count_raw',
+                    'ms2_fragment_count_grouped',
+                    'ms2_rt_min',
+                    'ms2_rt_max',
+                    'ms2_dt_min',
+                    'ms2_dt_max',
+                    'ms2_consensus',
+                ]
+
+                for column in ms2_columns:
+                    if column not in feature.index:
+                        continue
+
+                    value = feature[column]
+
+                    if isinstance(
+                        value,
+                        (list, tuple, np.ndarray),
+                    ):
+                        copied_value = list(value)
+
+                        matches_for_feature[column] = [
+                            copied_value.copy()
+                            for _ in range(
+                                len(matches_for_feature)
+                            )
+                        ]
+                    else:
+                        matches_for_feature[column] = value
+
+                all_matches.append(
+                    matches_for_feature
+                )
 
         if all_matches:
             return pd.concat(all_matches, ignore_index=True)
@@ -310,32 +588,106 @@ class FeatureProcessor:
             
             # Si on a des identifications, créer les fichiers combinés
             if not identifications.empty:
-                # Copier les colonnes MS2 de feature_info vers identifications si nécessaire
-                ms2_columns = ['peaks_mz_ms2', 'peaks_intensities_ms2']
-                for col in ms2_columns:
-                    if col in feature_info.columns and col not in identifications.columns:
-                        identifications[col] = feature_info.loc[identifications['feature_idx'], col].values
+                # Les spectres et leur provenance décrivent
+                # la feature expérimentale. feature_info reste
+                # donc la source canonique de ces colonnes, y
+                # compris pour les features non identifiées.
+                ms2_feature_columns = [
+                    'peaks_mz_ms2',
+                    'peaks_intensities_ms2',
+                    'ms2_scan_count',
+                    'ms2_slice_count',
+                    'ms2_fragment_count_raw',
+                    'ms2_fragment_count_grouped',
+                    'ms2_rt_min',
+                    'ms2_rt_max',
+                    'ms2_dt_min',
+                    'ms2_dt_max',
+                    'ms2_consensus',
+                ]
 
-                # Création du résumé
-                summary_df = pd.merge(
-                    feature_info.reset_index().rename(columns={'index': 'feature_idx'}),
-                    identifications,
-                    on='feature_idx',
-                    how='left'
+                feature_info_for_merge = (
+                    feature_info
+                    .reset_index()
+                    .rename(
+                        columns={'index': 'feature_idx'}
+                    )
                 )
-                
+
+                # Les colonnes MS2 ont été copiées dans
+                # identifications pour le calcul des scores.
+                # Les retirer avant la fusion évite les suffixes
+                # _x/_y et préserve la provenance des features
+                # sans candidat moléculaire.
+                identification_columns_to_drop = [
+                    column
+                    for column in ms2_feature_columns
+                    if column in identifications.columns
+                ]
+
+                identifications_for_merge = (
+                    identifications.drop(
+                        columns=identification_columns_to_drop
+                    )
+                )
+
+                # Éviter les autres chevauchements tout en
+                # conservant feature_info comme source canonique.
+                other_overlaps = [
+                    column
+                    for column
+                    in identifications_for_merge.columns
+                    if (
+                        column != 'feature_idx'
+                        and column
+                        in feature_info_for_merge.columns
+                    )
+                ]
+
+                if other_overlaps:
+                    identifications_for_merge = (
+                        identifications_for_merge.drop(
+                            columns=other_overlaps
+                        )
+                    )
+
+                summary_df = pd.merge(
+                    feature_info_for_merge,
+                    identifications_for_merge,
+                    on='feature_idx',
+                    how='left',
+                    validate='one_to_many',
+                )
+
                 # Sauvegarder en parquet
                 summary_df.to_parquet(output_dir / "features_complete.parquet")
                 
-                # Pour le CSV, convertir les colonnes MS2 si présentes
+                # Pour le CSV, sérialiser uniquement les
+                # colonnes contenant des listes de fragments.
+                # Les métadonnées numériques et booléennes MS2
+                # doivent rester intactes.
                 csv_df = summary_df.copy()
-                ms2_cols_to_convert = [col for col in ms2_columns if col in csv_df.columns]
-                
-                for col in ms2_cols_to_convert:
-                    csv_df[col] = csv_df[col].apply(
-                        lambda x: ';'.join(map(str, x)) if isinstance(x, (list, np.ndarray)) else ''
+
+                ms2_list_columns = [
+                    'peaks_mz_ms2',
+                    'peaks_intensities_ms2',
+                ]
+
+                for column in ms2_list_columns:
+                    if column not in csv_df.columns:
+                        continue
+
+                    csv_df[column] = csv_df[column].apply(
+                        lambda value: ';'.join(
+                            map(str, value)
+                        )
+                        if isinstance(
+                            value,
+                            (list, tuple, np.ndarray),
+                        )
+                        else ''
                     )
-                
+
                 # Sauvegarde en CSV
                 csv_df.to_csv(output_dir / "features_complete.csv", index=False)
             
