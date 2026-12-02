@@ -244,14 +244,16 @@ class FeatureProcessor:
         ms2_data: Dict[str, pd.DataFrame]
     ) -> pd.DataFrame:
         """
-        Extrait des spectres MS2 consensus par échantillon.
+        Extrait des spectres MS2 consensus avec indexation RT.
 
-        Tous les fragments compris dans la fenêtre RT/DT sont
-        fusionnés par m/z arrondi. Les colonnes ms2_* décrivent
-        précisément la provenance du consensus.
+        Les tolérances et paramètres sont ceux configurés par
+        l’utilisateur dans Config.MS2_EXTRACTION. La méthode
+        scientifique reste identique : tous les fragments situés
+        dans la fenêtre inclusive RT/DT sont fusionnés.
         """
-        feature_df = feature_df.copy()
-
+        # Enrichir le DataFrame transmis afin que create_feature_matrix()
+        # conserve les spectres et leur provenance dans feature_info,
+        # y compris pour les features sans identification.
         row_count = len(feature_df)
 
         feature_df['peaks_mz_ms2'] = [
@@ -273,8 +275,74 @@ class FeatureProcessor:
 
         feature_df['ms2_consensus'] = False
 
+        # Enregistrer les paramètres réellement utilisés, afin
+        # que le résultat reste interprétable même si la
+        # configuration change ultérieurement.
+        rt_tolerance = float(
+            Config.MS2_EXTRACTION.rt_tolerance
+        )
+        dt_tolerance = float(
+            Config.MS2_EXTRACTION.dt_tolerance
+        )
+        mz_round_decimals = int(
+            Config.MS2_EXTRACTION.mz_round_decimals
+        )
+        max_peaks = int(
+            Config.MS2_EXTRACTION.max_peaks
+        )
+        intensity_scale = int(
+            Config.MS2_EXTRACTION.intensity_scale
+        )
+
+        if rt_tolerance < 0:
+            raise ValueError(
+                "La tolérance RT MS2 doit être positive "
+                "ou nulle."
+            )
+
+        if dt_tolerance < 0:
+            raise ValueError(
+                "La tolérance DT MS2 doit être positive "
+                "ou nulle."
+            )
+
+        if max_peaks < 1:
+            raise ValueError(
+                "Le nombre maximal de fragments MS2 doit "
+                "être supérieur ou égal à 1."
+            )
+
+        if intensity_scale < 1:
+            raise ValueError(
+                "L’échelle d’intensité MS2 doit être "
+                "supérieure ou égale à 1."
+            )
+
+        feature_df['ms2_rt_tolerance_used'] = (
+            rt_tolerance
+        )
+        feature_df['ms2_dt_tolerance_used'] = (
+            dt_tolerance
+        )
+        feature_df['ms2_mz_round_decimals_used'] = (
+            mz_round_decimals
+        )
+        feature_df['ms2_max_peaks_used'] = max_peaks
+        feature_df['ms2_intensity_scale_used'] = (
+            intensity_scale
+        )
+
+        required_columns = {
+            'scanid',
+            'rt',
+            'dt',
+            'mz',
+            'intensity',
+        }
+
         grouped_features = feature_df.groupby(
-            'source_sample'
+            'source_sample',
+            sort=False,
         )
 
         for sample_name, group in tqdm(
@@ -291,14 +359,6 @@ class FeatureProcessor:
 
             sample_ms2 = ms2_data[sample_name]
 
-            required_columns = {
-                'scanid',
-                'rt',
-                'dt',
-                'mz',
-                'intensity',
-            }
-
             missing_columns = (
                 required_columns
                 - set(sample_ms2.columns)
@@ -311,44 +371,92 @@ class FeatureProcessor:
                     + ", ".join(sorted(missing_columns))
                 )
 
+            # Trier une seule fois les millions de fragments
+            # selon RT. Les bornes de chaque feature sont ensuite
+            # localisées en O(log n) avec searchsorted().
+            indexed_ms2 = (
+                sample_ms2.loc[
+                    :,
+                    [
+                        'scanid',
+                        'rt',
+                        'dt',
+                        'mz',
+                        'intensity',
+                    ],
+                ]
+                .dropna(
+                    subset=[
+                        'rt',
+                        'dt',
+                        'mz',
+                        'intensity',
+                    ]
+                )
+                .sort_values(
+                    'rt',
+                    kind='mergesort',
+                )
+                .reset_index(drop=True)
+            )
+
+            if indexed_ms2.empty:
+                continue
+
+            rt_values = indexed_ms2[
+                'rt'
+            ].to_numpy(dtype=float, copy=False)
+
+            dt_values = indexed_ms2[
+                'dt'
+            ].to_numpy(dtype=float, copy=False)
+
             for idx, feature in group.iterrows():
-                rt_tolerance = (
-                    Config.MS2_EXTRACTION.rt_tolerance
-                )
-                dt_tolerance = (
-                    Config.MS2_EXTRACTION.dt_tolerance
-                )
+                source_rt = float(feature['source_rt'])
+                source_dt = float(feature['source_dt'])
 
-                rt_min = (
-                    feature['source_rt']
-                    - rt_tolerance
-                )
-                rt_max = (
-                    feature['source_rt']
-                    + rt_tolerance
-                )
-                dt_min = (
-                    feature['source_dt']
-                    - dt_tolerance
-                )
-                dt_max = (
-                    feature['source_dt']
-                    + dt_tolerance
-                )
+                rt_min = source_rt - rt_tolerance
+                rt_max = source_rt + rt_tolerance
+                dt_min = source_dt - dt_tolerance
+                dt_max = source_dt + dt_tolerance
 
-                window_mask = (
-                    sample_ms2['rt'].between(
+                # side='left' pour la borne minimale et
+                # side='right' pour la borne maximale reproduisent
+                # exactement pandas.Series.between(inclusive='both').
+                left = int(
+                    np.searchsorted(
+                        rt_values,
                         rt_min,
-                        rt_max,
+                        side='left',
                     )
-                    & sample_ms2['dt'].between(
-                        dt_min,
-                        dt_max,
+                )
+                right = int(
+                    np.searchsorted(
+                        rt_values,
+                        rt_max,
+                        side='right',
                     )
                 )
 
-                ms2_window = sample_ms2.loc[
-                    window_mask,
+                if left >= right:
+                    continue
+
+                local_dt_values = dt_values[left:right]
+
+                dt_mask = (
+                    (local_dt_values >= dt_min)
+                    & (local_dt_values <= dt_max)
+                )
+
+                if not dt_mask.any():
+                    continue
+
+                rt_slice = indexed_ms2.iloc[
+                    left:right
+                ]
+
+                ms2_window = rt_slice.loc[
+                    dt_mask,
                     [
                         'scanid',
                         'rt',
@@ -379,12 +487,10 @@ class FeatureProcessor:
                     idx,
                     'ms2_scan_count',
                 ] = scan_count
-
                 feature_df.at[
                     idx,
                     'ms2_slice_count',
                 ] = slice_count
-
                 feature_df.at[
                     idx,
                     'ms2_fragment_count_raw',
@@ -394,17 +500,14 @@ class FeatureProcessor:
                     idx,
                     'ms2_rt_min',
                 ] = float(ms2_window['rt'].min())
-
                 feature_df.at[
                     idx,
                     'ms2_rt_max',
                 ] = float(ms2_window['rt'].max())
-
                 feature_df.at[
                     idx,
                     'ms2_dt_min',
                 ] = float(ms2_window['dt'].min())
-
                 feature_df.at[
                     idx,
                     'ms2_dt_max',
@@ -420,8 +523,7 @@ class FeatureProcessor:
 
                 ms2_window['mz_rounded'] = (
                     ms2_window['mz'].round(
-                        Config.MS2_EXTRACTION
-                        .mz_round_decimals
+                        mz_round_decimals
                     )
                 )
 
@@ -430,6 +532,7 @@ class FeatureProcessor:
                     .groupby(
                         'mz_rounded',
                         as_index=False,
+                        sort=True,
                     )['intensity']
                     .sum()
                 )
@@ -454,12 +557,12 @@ class FeatureProcessor:
                 ] = (
                     spectrum['intensity']
                     / max_intensity
-                    * Config.MS2_EXTRACTION
-                    .intensity_scale
+                    * intensity_scale
                 ).round(0).astype(int)
 
+                # nlargest conserve la logique historique.
                 spectrum = spectrum.nlargest(
-                    Config.MS2_EXTRACTION.max_peaks,
+                    max_peaks,
                     'intensity',
                 )
 
@@ -532,6 +635,11 @@ class FeatureProcessor:
                     'ms2_dt_min',
                     'ms2_dt_max',
                     'ms2_consensus',
+                    'ms2_rt_tolerance_used',
+                    'ms2_dt_tolerance_used',
+                    'ms2_mz_round_decimals_used',
+                    'ms2_max_peaks_used',
+                    'ms2_intensity_scale_used',
                 ]
 
                 for column in ms2_columns:
@@ -604,6 +712,11 @@ class FeatureProcessor:
                     'ms2_dt_min',
                     'ms2_dt_max',
                     'ms2_consensus',
+                    'ms2_rt_tolerance_used',
+                    'ms2_dt_tolerance_used',
+                    'ms2_mz_round_decimals_used',
+                    'ms2_max_peaks_used',
+                    'ms2_intensity_scale_used',
                 ]
 
                 feature_info_for_merge = (
