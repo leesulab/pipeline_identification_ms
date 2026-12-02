@@ -20,3 +20,12 @@ dist/pipeline-api-sidecar/
 dist/tauri-sidecar/
 pipeline-api-sidecar.spec
 pipeline-api-sidecar-*.spec
+
+# Données locales volumineuses utilisées par la pipeline
+data/input/blanks/*.parquet
+data/input/samples/*.parquet
+
+# Fichiers intermédiaires et résultats générés
+data/intermediate/
+data/output/
+data/tests/
