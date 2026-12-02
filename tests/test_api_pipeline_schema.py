@@ -25,7 +25,7 @@ def test_pipeline_schema_endpoint() -> None:
         for section in schema["sections"]
     )
 
-    assert parameter_count == 56
+    assert parameter_count == 60
 
 
 def test_pipeline_schema_contains_defaults() -> None:

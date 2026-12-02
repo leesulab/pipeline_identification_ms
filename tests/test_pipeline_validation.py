@@ -265,3 +265,48 @@ def test_normalized_nested_configuration_is_accepted() -> None:
             "rt": 0.2,
         }
     )
+
+
+def test_ms2_fragment_tolerance_mode_is_validated():
+    _, errors = validate_pipeline_configuration({
+        "IDENTIFICATION": {
+            "ms2_fragment_tolerance_mode": "invalid",
+        },
+    })
+
+    assert any(
+        "IDENTIFICATION."
+        "ms2_fragment_tolerance_mode"
+        in error
+        and "valeur non autorisée" in error
+        for error in errors
+    )
+
+
+def test_old_preset_receives_historical_ms2_tolerance():
+    normalized, errors = (
+        validate_pipeline_configuration({
+            "IDENTIFICATION": {
+                "ms2_score_threshold": 0.2,
+            },
+        })
+    )
+
+    assert errors == []
+
+    identification = normalized[
+        "IDENTIFICATION"
+    ]
+
+    assert (
+        identification[
+            "ms2_fragment_tolerance_mode"
+        ]
+        == "absolute_da"
+    )
+    assert (
+        identification[
+            "ms2_fragment_tolerance_da"
+        ]
+        == 0.01
+    )

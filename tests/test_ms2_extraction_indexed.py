@@ -159,9 +159,9 @@ def test_indexed_ms2_matches_between_reference(
             {"sample_A": ms2},
         )
     )
-	assert "peaks_mz_ms2" in features.columns
-	assert "ms2_scan_count" in features.columns
-	assert "ms2_rt_tolerance_used" in features.columns
+    assert "peaks_mz_ms2" in features.columns
+    assert "ms2_scan_count" in features.columns
+    assert "ms2_rt_tolerance_used" in features.columns
 
     for position, feature in (
         features.iterrows()

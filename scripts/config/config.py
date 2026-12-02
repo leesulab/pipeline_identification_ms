@@ -107,6 +107,16 @@ class IdentificationConfig:
     })
     ms2_score_threshold: float = 0.2
 
+    # Tolérance utilisée pour apparier les fragments MS2.
+    #
+    # absolute_da reproduit le comportement historique.
+    # hybrid_ppm utilise :
+    # max(plancher en Da, m/z de référence * ppm * 1e-6).
+    ms2_fragment_tolerance_mode: str = "absolute_da"
+    ms2_fragment_tolerance_da: float = 0.01
+    ms2_fragment_tolerance_ppm: float = 10.0
+    ms2_fragment_tolerance_da_min: float = 0.002
+
 @dataclass
 class MS2ExtractionConfig:
     """Configuration pour l'extraction MS2"""

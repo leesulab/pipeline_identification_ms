@@ -26,7 +26,7 @@ def test_pipeline_schema_flattens_nested_parameters() -> None:
     assert "weights.rt" in parameter_paths
 
 
-def test_pipeline_schema_contains_56_editable_values() -> None:
+def test_pipeline_schema_contains_60_editable_values() -> None:
     schema = build_pipeline_schema()
 
     parameter_count = sum(
@@ -34,7 +34,7 @@ def test_pipeline_schema_contains_56_editable_values() -> None:
         for section in schema["sections"]
     )
 
-    assert parameter_count == 56
+    assert parameter_count == 60
 
 
 def test_pipeline_schema_preserves_defaults() -> None:
@@ -100,3 +100,49 @@ def test_pipeline_schema_contains_choice_lists() -> None:
         "positive",
         "negative",
     ]
+
+
+def test_identification_exposes_ms2_fragment_tolerance():
+    schema = build_pipeline_schema()
+
+    parameters = {
+        parameter["path"]: parameter
+        for section in schema["sections"]
+        if section["id"] == "IDENTIFICATION"
+        for parameter in section["parameters"]
+    }
+
+    assert (
+        parameters[
+            "ms2_fragment_tolerance_mode"
+        ]["default"]
+        == "absolute_da"
+    )
+
+    assert parameters[
+        "ms2_fragment_tolerance_mode"
+    ]["choices"] == [
+        "absolute_da",
+        "hybrid_ppm",
+    ]
+
+    assert (
+        parameters[
+            "ms2_fragment_tolerance_da"
+        ]["default"]
+        == 0.01
+    )
+
+    assert (
+        parameters[
+            "ms2_fragment_tolerance_ppm"
+        ]["default"]
+        == 10.0
+    )
+
+    assert (
+        parameters[
+            "ms2_fragment_tolerance_da_min"
+        ]["default"]
+        == 0.002
+    )

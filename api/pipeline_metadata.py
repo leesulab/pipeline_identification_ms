@@ -77,6 +77,31 @@ PARAMETER_METADATA: Dict[str, Dict[str, Any]] = {
         "maximum": 1.0,
         "step": 0.01,
     },
+    "ms2_fragment_tolerance_mode": {
+        "label": "Mode de tolérance des fragments MS2",
+        "choices": [
+            "absolute_da",
+            "hybrid_ppm",
+        ],
+    },
+    "ms2_fragment_tolerance_da": {
+        "label": "Tolérance absolue des fragments MS2 (Da)",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "step": 0.001,
+    },
+    "ms2_fragment_tolerance_ppm": {
+        "label": "Tolérance relative des fragments MS2 (ppm)",
+        "minimum": 0.0,
+        "maximum": 1000.0,
+        "step": 1.0,
+    },
+    "ms2_fragment_tolerance_da_min": {
+        "label": "Plancher de tolérance MS2 (Da)",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "step": 0.001,
+    },
     "mz_round_decimals": {
         "label": "Décimales m/z",
         "minimum": 0,
