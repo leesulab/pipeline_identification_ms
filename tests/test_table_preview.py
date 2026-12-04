@@ -573,4 +573,38 @@ def test_stream_parquet_csv_rejects_excessive_export(
                 path,
                 max_rows=100,
             )
-        )
+)
+
+import numpy as np
+
+from api.table_preview import _serialize_cell
+
+
+def test_serialize_cell_preserves_scientific_arrays():
+    assert _serialize_cell(
+        np.asarray([100.1, 150.2])
+    ) == [100.1, 150.2]
+
+    assert _serialize_cell(
+        [1, 3, 5]
+    ) == [1, 3, 5]
+
+    assert _serialize_cell(
+        (0.001, -0.002)
+    ) == [0.001, -0.002]
+
+    assert _serialize_cell(
+        pa.array([10.0, 20.0])
+    ) == [10.0, 20.0]
+
+
+def test_serialize_cell_preserves_nested_arrays():
+    value = np.asarray([
+        [100.0, 500.0],
+        [150.0, 250.0],
+    ])
+
+    assert _serialize_cell(value) == [
+        [100.0, 500.0],
+        [150.0, 250.0],
+]

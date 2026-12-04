@@ -17,18 +17,52 @@ MAX_CELL_CHARACTERS = 500
 
 
 def _serialize_cell(value: Any) -> Any:
-    """Convertit une cellule en valeur JSON sûre et bornée."""
+    """
+    Convertit une cellule en valeur JSON sûre.
+
+    Les tableaux scientifiques restent des tableaux JSON afin
+    que le frontend puisse exploiter les spectres et les indices
+    d’appariement sans analyser une chaîne tronquée.
+    """
     if value is None:
         return None
+
+    if isinstance(value, pa.Array):
+        return [
+            _serialize_cell(item.as_py())
+            for item in value
+        ]
+
+    if isinstance(value, pa.Scalar):
+        return _serialize_cell(value.as_py())
+
+    if hasattr(value, "tolist"):
+        converted = value.tolist()
+
+        if converted is not value:
+            return _serialize_cell(converted)
+
+    if isinstance(value, (list, tuple)):
+        return [
+            _serialize_cell(item)
+            for item in value
+        ]
+
     if isinstance(value, (bool, int, float)):
         return value
+
     if isinstance(value, bytes):
-        text = value.hex()
+        serialized = value.hex()
     else:
-        text = str(value)
-    if len(text) > MAX_CELL_CHARACTERS:
-        return text[:MAX_CELL_CHARACTERS] + "…"
-    return text
+        serialized = str(value)
+
+    if len(serialized) > MAX_CELL_CHARACTERS:
+        return (
+            serialized[:MAX_CELL_CHARACTERS]
+            + "…"
+        )
+
+    return serialized
 
 
 def _validate_pagination(offset: int, limit: int) -> None:

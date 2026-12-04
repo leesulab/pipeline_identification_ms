@@ -117,6 +117,104 @@ class MS2Comparator:
             
         return mz, (intensity / max_intensity) * 1000
 
+    def match_peak_indices(
+        self,
+        exp_mz: np.ndarray,
+        ref_mz: np.ndarray,
+    ) -> List[Tuple[int, int]]:
+        """
+        Retourne les couples de fragments appariés.
+
+        L’appariement est univoque et déterministe :
+        les plus petits écarts m/z sont sélectionnés
+        en premier, puis chaque pic ne peut être utilisé
+        qu’une seule fois.
+        """
+        experimental_mz = np.asarray(
+            exp_mz,
+            dtype=float,
+        )
+        reference_mz = np.asarray(
+            ref_mz,
+            dtype=float,
+        )
+
+        if (
+            experimental_mz.size == 0
+            or reference_mz.size == 0
+        ):
+            return []
+
+        distances = np.abs(
+            experimental_mz[:, np.newaxis]
+            - reference_mz[np.newaxis, :]
+        )
+
+        tolerances = self.fragment_tolerances(
+            reference_mz
+        )
+
+        candidate_pairs = np.argwhere(
+            distances
+            <= tolerances[np.newaxis, :]
+        )
+
+        ordered_pairs = sorted(
+            (
+                (
+                    float(
+                        distances[
+                            experimental_index,
+                            reference_index,
+                        ]
+                    ),
+                    int(experimental_index),
+                    int(reference_index),
+                )
+                for (
+                    experimental_index,
+                    reference_index,
+                ) in candidate_pairs
+            ),
+            key=lambda item: (
+                item[0],
+                item[1],
+                item[2],
+            ),
+        )
+
+        matched_experimental = set()
+        matched_reference = set()
+        matched_pairs = []
+
+        for (
+            _,
+            experimental_index,
+            reference_index,
+        ) in ordered_pairs:
+            if (
+                experimental_index
+                in matched_experimental
+                or reference_index
+                in matched_reference
+            ):
+                continue
+
+            matched_experimental.add(
+                experimental_index
+            )
+            matched_reference.add(
+                reference_index
+            )
+            matched_pairs.append(
+                (
+                    experimental_index,
+                    reference_index,
+                )
+            )
+
+        return matched_pairs
+
     def align_spectra_vectorized(
         self,
         exp_mz: np.ndarray,
@@ -263,42 +361,229 @@ class MS2Comparator:
 
         return aligned_exp, aligned_ref
 
-    def calculate_similarity_batch(self, batch_data: Tuple[pd.Series, Dict]) -> Tuple[int, float]:
-        """Calcule la similarité pour un lot de données."""
+    def calculate_similarity_batch(
+        self,
+        batch_data: Tuple[pd.Series, Dict],
+    ) -> Tuple[int, Dict]:
+        """
+        Calcule le meilleur score et conserve le spectre
+        de référence exact ainsi que les fragments appariés.
+        """
         row, ref_spectra_dict = batch_data
-        
+
+        empty_result = {
+            "score": 0.0,
+            "reference_spectrum_index": None,
+            "reference_collision_energy": None,
+            "reference_peaks_mz": [],
+            "reference_peaks_intensities": [],
+            "matched_experimental_indices": [],
+            "matched_reference_indices": [],
+            "matched_peak_count": 0,
+            "experimental_peak_count": 0,
+            "reference_peak_count": 0,
+            "matched_mass_errors_da": [],
+            "matched_mass_errors_ppm": [],
+        }
+
         try:
-            best_score = 0.0
-            exp_mz = np.array(row['peaks_mz_ms2'])
-            exp_int = np.array(row['peaks_intensities_ms2'])
-            
-            if len(exp_mz) == 0 or len(exp_int) == 0:
-                return row.name, 0.0
+            experimental_mz = np.asarray(
+                row["peaks_mz_ms2"],
+                dtype=float,
+            )
+            experimental_intensity = np.asarray(
+                row["peaks_intensities_ms2"],
+                dtype=float,
+            )
 
-            # Normaliser le spectre expérimental une seule fois
-            exp_mz, exp_int = self.normalize_spectrum(exp_mz, exp_int)
-            
-            # Récupérer les spectres de référence pré-normalisés
-            cache_key = f"{row['match_name']}_{row['match_adduct']}"
-            if cache_key in ref_spectra_dict:
-                for ref_mz, ref_int in ref_spectra_dict[cache_key]:
-                    aligned_exp, aligned_ref = self.align_spectra_vectorized(
-                        exp_mz, exp_int, ref_mz, ref_int
+            empty_result[
+                "experimental_peak_count"
+            ] = int(experimental_mz.size)
+
+            if (
+                experimental_mz.size == 0
+                or experimental_intensity.size == 0
+                or experimental_mz.size
+                != experimental_intensity.size
+            ):
+                return row.name, empty_result
+
+            (
+                normalized_experimental_mz,
+                normalized_experimental_intensity,
+            ) = self.normalize_spectrum(
+                experimental_mz,
+                experimental_intensity,
+            )
+
+            cache_key = (
+                f"{row['match_name']}_"
+                f"{row['match_adduct']}"
+            )
+
+            best_result = dict(empty_result)
+
+            for reference in ref_spectra_dict.get(
+                cache_key,
+                [],
+            ):
+                reference_mz = reference["mz"]
+                reference_intensity = reference[
+                    "intensity"
+                ]
+
+                (
+                    aligned_experimental,
+                    aligned_reference,
+                ) = self.align_spectra_vectorized(
+                    normalized_experimental_mz,
+                    normalized_experimental_intensity,
+                    reference_mz,
+                    reference_intensity,
+                )
+
+                if (
+                    aligned_experimental.size == 0
+                    or aligned_reference.size == 0
+                    or not np.any(aligned_experimental)
+                    or not np.any(aligned_reference)
+                ):
+                    similarity = 0.0
+                else:
+                    similarity = 1.0 - cdist(
+                        aligned_experimental.reshape(
+                            1,
+                            -1,
+                        ),
+                        aligned_reference.reshape(
+                            1,
+                            -1,
+                        ),
+                        metric="cosine",
+                    )[0, 0]
+
+                    if not np.isfinite(similarity):
+                        similarity = 0.0
+
+                similarity = max(
+                    0.0,
+                    float(similarity),
+                )
+
+                matched_pairs = (
+                    self.match_peak_indices(
+                        normalized_experimental_mz,
+                        reference_mz,
                     )
-                    if len(aligned_exp) > 0:
-                        # Utiliser cdist pour le calcul vectorisé de la distance cosinus
-                        similarity = 1 - cdist(
-                            aligned_exp.reshape(1, -1),
-                            aligned_ref.reshape(1, -1),
-                            metric='cosine'
-                        )[0, 0]
-                        best_score = max(best_score, similarity)
+                )
 
-            return row.name, max(0, best_score)
-            
-        except Exception as e:
-            self.logger.error(f"Erreur dans le calcul du score de similarité : {str(e)}")
-            return row.name, 0.0
+                experimental_indices = [
+                    experimental_index
+                    for (
+                        experimental_index,
+                        _,
+                    ) in matched_pairs
+                ]
+
+                reference_indices = [
+                    reference_index
+                    for (
+                        _,
+                        reference_index,
+                    ) in matched_pairs
+                ]
+
+                mass_errors_da = [
+                    float(
+                        normalized_experimental_mz[
+                            experimental_index
+                        ]
+                        - reference_mz[
+                            reference_index
+                        ]
+                    )
+                    for (
+                        experimental_index,
+                        reference_index,
+                    ) in matched_pairs
+                ]
+
+                mass_errors_ppm = [
+                    float(
+                        (
+                            normalized_experimental_mz[
+                                experimental_index
+                            ]
+                            - reference_mz[
+                                reference_index
+                            ]
+                        )
+                        / reference_mz[
+                            reference_index
+                        ]
+                        * 1e6
+                    )
+                    if reference_mz[
+                        reference_index
+                    ] != 0
+                    else float("nan")
+                    for (
+                        experimental_index,
+                        reference_index,
+                    ) in matched_pairs
+                ]
+
+                # Le premier spectre rencontré est conservé
+                # en cas d’égalité pour garantir un choix
+                # déterministe selon l’ordre de la base.
+                if (
+                    best_result[
+                        "reference_spectrum_index"
+                    ] is None
+                    or similarity
+                    > best_result["score"]
+                ):
+                    best_result = {
+                        "score": similarity,
+                        "reference_spectrum_index":
+                            reference["index"],
+                        "reference_collision_energy":
+                            reference[
+                                "collision_energy"
+                            ],
+                        "reference_peaks_mz":
+                            reference_mz.tolist(),
+                        "reference_peaks_intensities":
+                            reference_intensity.tolist(),
+                        "matched_experimental_indices":
+                            experimental_indices,
+                        "matched_reference_indices":
+                            reference_indices,
+                        "matched_peak_count":
+                            len(matched_pairs),
+                        "experimental_peak_count":
+                            int(
+                                experimental_mz.size
+                            ),
+                        "reference_peak_count":
+                            int(reference_mz.size),
+                        "matched_mass_errors_da":
+                            mass_errors_da,
+                        "matched_mass_errors_ppm":
+                            mass_errors_ppm,
+                    }
+
+            return row.name, best_result
+
+        except Exception as error:
+            self.logger.error(
+                "Erreur dans le calcul du score de "
+                "similarité : %s",
+                error,
+            )
+
+            return row.name, empty_result
+
 
 def has_ms2_peaks(value) -> bool:
     """Indique si une valeur contient des fragments MS2."""
@@ -364,54 +649,231 @@ def add_ms2_scores(matches_df: pd.DataFrame, identifier: object) -> None:
 
         # Initialisation
         matches_df['ms2_similarity_score'] = 0.0
+
+        matches_df[
+            "ms2_reference_spectrum_index"
+        ] = None
+        matches_df[
+            "ms2_reference_collision_energy"
+        ] = None
+        matches_df[
+            "ms2_reference_peaks_mz"
+        ] = [
+            [] for _ in range(len(matches_df))
+        ]
+        matches_df[
+            "ms2_reference_peaks_intensities"
+        ] = [
+            [] for _ in range(len(matches_df))
+        ]
+        matches_df[
+            "ms2_matched_experimental_indices"
+        ] = [
+            [] for _ in range(len(matches_df))
+        ]
+        matches_df[
+            "ms2_matched_reference_indices"
+        ] = [
+            [] for _ in range(len(matches_df))
+        ]
+        matches_df[
+            "ms2_matched_peak_count"
+        ] = 0
+        matches_df[
+            "ms2_experimental_peak_count"
+        ] = 0
+        matches_df[
+            "ms2_reference_peak_count"
+        ] = 0
+        matches_df[
+            "ms2_matched_mass_errors_da"
+        ] = [
+            [] for _ in range(len(matches_df))
+        ]
+        matches_df[
+            "ms2_matched_mass_errors_ppm"
+        ] = [
+            [] for _ in range(len(matches_df))
+        ]
+
         level1_mask = matches_df['confidence_level'] == 1
         
         # Pré-filtrage
         matches_to_analyze = matches_df[
-            (~level1_mask) &
-            (matches_df['has_ms2_db'] == 1) &
-            matches_df[
-                'peaks_mz_ms2'
+            (matches_df["has_ms2_db"] == 1)
+            & matches_df[
+                "peaks_mz_ms2"
             ].apply(has_ms2_peaks)
         ]
         
         n_matches_with_ms2 = len(matches_to_analyze)
         print(f"   ✓ {n_matches_with_ms2}/{len(matches_df)} matches avec MS2 à analyser")
         
-        # Préparation silencieuse du cache des spectres
+        # Préparer les spectres de référence avec leurs
+        # métadonnées. L’index de la base identifie de façon
+        # stable le spectre retenu pour le graphique.
         ref_spectra_dict = {}
-        for name, adduct in matches_to_analyze[['match_name', 'match_adduct']].drop_duplicates().values:
-            ref_spectra = identifier.db[
-                (identifier.db['Name'] == name) & 
-                (identifier.db['adduct'] == adduct)
+
+        unique_candidates = (
+            matches_to_analyze[
+                ["match_name", "match_adduct"]
             ]
-            
+            .drop_duplicates()
+            .itertuples(index=False, name=None)
+        )
+
+        for name, adduct in unique_candidates:
+            reference_rows = identifier.db[
+                (identifier.db["Name"] == name)
+                & (
+                    identifier.db["adduct"]
+                    == adduct
+                )
+            ]
+
             normalized_spectra = []
-            for _, ref_row in ref_spectra.iterrows():
-                if not (isinstance(ref_row['peaks_ms2_mz'], (list, np.ndarray)) and 
-                       isinstance(ref_row['peaks_ms2_intensities'], (list, np.ndarray))):
+
+            for (
+                reference_index,
+                reference_row,
+            ) in reference_rows.iterrows():
+                reference_mz = np.asarray(
+                    reference_row[
+                        "peaks_ms2_mz"
+                    ],
+                    dtype=float,
+                )
+                reference_intensity = np.asarray(
+                    reference_row[
+                        "peaks_ms2_intensities"
+                    ],
+                    dtype=float,
+                )
+
+                (
+                    reference_mz,
+                    reference_intensity,
+                ) = comparator.normalize_spectrum(
+                    reference_mz,
+                    reference_intensity,
+                )
+
+                if (
+                    reference_mz.size == 0
+                    or reference_intensity.size == 0
+                    or reference_mz.size
+                    != reference_intensity.size
+                ):
                     continue
-                    
-                ref_mz = np.array(ref_row['peaks_ms2_mz'])
-                ref_int = np.array(ref_row['peaks_ms2_intensities'])
-                ref_mz, ref_int = comparator.normalize_spectrum(ref_mz, ref_int)
-                if len(ref_mz) > 0:
-                    normalized_spectra.append((ref_mz, ref_int))
-                    
+
+                collision_energy = (
+                    reference_row.get(
+                        "Collision_energy"
+                    )
+                )
+
+                if pd.isna(collision_energy):
+                    collision_energy = None
+
+                normalized_spectra.append({
+                    "index": int(
+                        reference_index
+                    ),
+                    "collision_energy":
+                        collision_energy,
+                    "mz": reference_mz,
+                    "intensity":
+                        reference_intensity,
+                })
+
             if normalized_spectra:
-                ref_spectra_dict[f"{name}_{adduct}"] = normalized_spectra
+                ref_spectra_dict[
+                    f"{name}_{adduct}"
+                ] = normalized_spectra
 
         # Préparation des lots
         batch_data = [(row, ref_spectra_dict) for _, row in matches_to_analyze.iterrows()]
         
         # Traitement parallèle
-        with ProcessPoolExecutor(max_workers=comparator.n_workers) as executor:
-            futures = [executor.submit(comparator.calculate_similarity_batch, data) 
-                      for data in batch_data]
-            
-            for future in tqdm(futures, total=len(batch_data), desc="Calcul scores MS2"):
-                idx, score = future.result()
-                matches_df.loc[idx, 'ms2_similarity_score'] = score
+        with ProcessPoolExecutor(
+            max_workers=comparator.n_workers
+        ) as executor:
+            futures = [
+                executor.submit(
+                    comparator
+                    .calculate_similarity_batch,
+                    data,
+                )
+                for data in batch_data
+            ]
+
+            for future in tqdm(
+                futures,
+                total=len(batch_data),
+                desc="Calcul scores MS2",
+            ):
+                index, result = future.result()
+
+                matches_df.at[
+                    index,
+                    "ms2_similarity_score",
+                ] = result["score"]
+
+                matches_df.at[
+                    index,
+                    "ms2_reference_spectrum_index",
+                ] = result[
+                    "reference_spectrum_index"
+                ]
+
+                matches_df.at[
+                    index,
+                    "ms2_reference_collision_energy",
+                ] = result[
+                    "reference_collision_energy"
+                ]
+
+                list_fields = {
+                    "ms2_reference_peaks_mz":
+                        "reference_peaks_mz",
+                    "ms2_reference_peaks_intensities":
+                        "reference_peaks_intensities",
+                    "ms2_matched_experimental_indices":
+                        "matched_experimental_indices",
+                    "ms2_matched_reference_indices":
+                        "matched_reference_indices",
+                    "ms2_matched_mass_errors_da":
+                        "matched_mass_errors_da",
+                    "ms2_matched_mass_errors_ppm":
+                        "matched_mass_errors_ppm",
+                }
+
+                for (
+                    column,
+                    result_field,
+                ) in list_fields.items():
+                    matches_df.at[
+                        index,
+                        column,
+                    ] = result[result_field]
+
+                scalar_fields = {
+                    "ms2_matched_peak_count":
+                        "matched_peak_count",
+                    "ms2_experimental_peak_count":
+                        "experimental_peak_count",
+                    "ms2_reference_peak_count":
+                        "reference_peak_count",
+                }
+
+                for (
+                    column,
+                    result_field,
+                ) in scalar_fields.items():
+                    matches_df.at[
+                        index,
+                        column,
+                    ] = result[result_field]
 
         # Recalcul des niveaux de confiance
         print("\n📊 Calcul des niveaux de confiance...")

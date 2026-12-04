@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 from scipy.spatial.distance import cosine
 
 from scripts.processing.ms2_comparaison import (
@@ -160,3 +161,129 @@ def test_has_ms2_peaks_accepts_parquet_arrays():
         np.asarray([])
     )
     assert not has_ms2_peaks(None)
+
+
+def test_match_peak_indices_are_one_to_one():
+    comparator = MS2Comparator(
+        tolerance_mz=0.01,
+        tolerance_mode="absolute_da",
+    )
+
+    pairs = comparator.match_peak_indices(
+        np.asarray(
+            [100.000, 100.006, 150.000]
+        ),
+        np.asarray(
+            [100.004, 150.003]
+        ),
+    )
+
+    assert len(pairs) == 2
+
+    experimental_indices = [
+        pair[0] for pair in pairs
+    ]
+    reference_indices = [
+        pair[1] for pair in pairs
+    ]
+
+    assert (
+        len(experimental_indices)
+        == len(set(experimental_indices))
+    )
+    assert (
+        len(reference_indices)
+        == len(set(reference_indices))
+    )
+
+
+def test_similarity_result_keeps_best_reference():
+    comparator = MS2Comparator(
+        tolerance_mz=0.01,
+        tolerance_mode="absolute_da",
+    )
+
+    row = pd.Series(
+        {
+            "peaks_mz_ms2": [
+                100.0,
+                150.0,
+            ],
+            "peaks_intensities_ms2": [
+                1000,
+                500,
+            ],
+            "match_name": "Molecule A",
+            "match_adduct": "[M+H]+",
+        },
+        name=7,
+    )
+
+    cache = {
+        "Molecule A_[M+H]+": [
+            {
+                "index": 10,
+                "collision_energy": "10 eV",
+                "mz": np.asarray(
+                    [200.0, 250.0]
+                ),
+                "intensity": np.asarray(
+                    [1000.0, 500.0]
+                ),
+            },
+            {
+                "index": 11,
+                "collision_energy": "20 eV",
+                "mz": np.asarray(
+                    [100.0, 150.0]
+                ),
+                "intensity": np.asarray(
+                    [1000.0, 500.0]
+                ),
+            },
+        ]
+    }
+
+    index, result = (
+        comparator.calculate_similarity_batch(
+            (row, cache)
+        )
+    )
+
+    assert index == 7
+    assert np.isclose(
+        result["score"],
+        1.0,
+    )
+    assert (
+        result["reference_spectrum_index"]
+        == 11
+    )
+    assert (
+        result["reference_collision_energy"]
+        == "20 eV"
+    )
+    assert (
+        result["matched_peak_count"]
+        == 2
+    )
+    assert (
+        result[
+            "matched_experimental_indices"
+        ]
+        == [0, 1]
+    )
+    assert (
+        result[
+            "matched_reference_indices"
+        ]
+        == [0, 1]
+    )
+    assert np.allclose(
+        result["matched_mass_errors_da"],
+        [0.0, 0.0],
+    )
+    assert np.allclose(
+        result["matched_mass_errors_ppm"],
+        [0.0, 0.0],
+    )
