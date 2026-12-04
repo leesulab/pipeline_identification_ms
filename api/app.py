@@ -235,6 +235,14 @@ class SampleJaccardResponse(BaseModel):
     union_counts: List[List[int]]
 
 
+class MS2StatusDistributionEntry(BaseModel):
+    """Répartition des comparaisons par statut MS2."""
+
+    status: str
+    row_count: int
+    feature_count: int
+
+
 class IdentificationSummaryResponse(BaseModel):
     """Synthèse scientifique des features identifiées."""
 
@@ -253,6 +261,28 @@ class IdentificationSummaryResponse(BaseModel):
     confidence_distribution: List[
         ConfidenceDistributionEntry
     ]
+
+    ms2_summary_available: bool = False
+    ms2_database_reference_count: int = 0
+    ms2_experimental_spectrum_count: int = 0
+    ms2_comparison_count: int = 0
+    ms2_positive_count: int = 0
+    ms2_below_threshold_count: int = 0
+    ms2_no_matched_peaks_count: int = 0
+    ms2_not_compared_count: int = 0
+    ms2_positive_rate: Optional[float] = None
+    ms2_median_similarity_score: Optional[
+        float
+    ] = None
+    ms2_max_similarity_score: Optional[
+        float
+    ] = None
+    ms2_median_matched_peak_count: Optional[
+        float
+    ] = None
+    ms2_status_distribution: List[
+        MS2StatusDistributionEntry
+    ] = Field(default_factory=list)
 
 
 class JobResultManifest(BaseModel):

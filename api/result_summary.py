@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 import duckdb
+import pyarrow.parquet as pq
 
 
 def _safe_integer(value: Any) -> int:
@@ -16,6 +17,215 @@ def _safe_float(
 ) -> Optional[float]:
     """Convertit une valeur agrégée en nombre flottant."""
     return float(value) if value is not None else None
+
+
+MS2_SUMMARY_COLUMNS = {
+    "has_ms2_db",
+    "peaks_mz_ms2",
+    "ms2_comparison_performed",
+    "ms2_comparison_status",
+    "ms2_similarity_score",
+    "ms2_matched_peak_count",
+}
+
+
+def _empty_ms2_summary() -> Dict[str, Any]:
+    """Résumé compatible pour les anciens résultats."""
+    return {
+        "ms2_summary_available": False,
+        "ms2_database_reference_count": 0,
+        "ms2_experimental_spectrum_count": 0,
+        "ms2_comparison_count": 0,
+        "ms2_positive_count": 0,
+        "ms2_below_threshold_count": 0,
+        "ms2_no_matched_peaks_count": 0,
+        "ms2_not_compared_count": 0,
+        "ms2_positive_rate": None,
+        "ms2_median_similarity_score": None,
+        "ms2_max_similarity_score": None,
+        "ms2_median_matched_peak_count": None,
+        "ms2_status_distribution": [],
+    }
+
+
+def _summarize_ms2(
+    connection: duckdb.DuckDBPyConnection,
+    parquet_path: Path,
+) -> Dict[str, Any]:
+    """
+    Calcule les indicateurs MS2 sur les candidats identifiés.
+
+    Les lignes sans candidat, issues de la fusion gauche des
+    features, ne participent pas aux statistiques.
+    """
+    column_names = set(
+        pq.ParquetFile(
+            parquet_path
+        ).schema_arrow.names
+    )
+
+    if not MS2_SUMMARY_COLUMNS.issubset(
+        column_names
+    ):
+        return _empty_ms2_summary()
+
+    aggregate = connection.execute(
+        """
+        SELECT
+            COUNT(*) FILTER (
+                WHERE has_ms2_db = 1
+            ) AS database_reference_count,
+
+            COUNT(*) FILTER (
+                WHERE peaks_mz_ms2 IS NOT NULL
+                AND ARRAY_LENGTH(peaks_mz_ms2) > 0
+            ) AS experimental_spectrum_count,
+
+            COUNT(*) FILTER (
+                WHERE ms2_comparison_performed = TRUE
+            ) AS comparison_count,
+
+            COUNT(*) FILTER (
+                WHERE ms2_comparison_status =
+                    'above_threshold'
+            ) AS positive_count,
+
+            COUNT(*) FILTER (
+                WHERE ms2_comparison_status =
+                    'below_threshold'
+            ) AS below_threshold_count,
+
+            COUNT(*) FILTER (
+                WHERE ms2_comparison_status =
+                    'no_matched_peaks'
+            ) AS no_matched_peaks_count,
+
+            COUNT(*) FILTER (
+                WHERE ms2_comparison_status =
+                    'not_compared'
+            ) AS not_compared_count,
+
+            MEDIAN(ms2_similarity_score) FILTER (
+                WHERE ms2_comparison_performed = TRUE
+            ) AS median_similarity_score,
+
+            MAX(ms2_similarity_score) FILTER (
+                WHERE ms2_comparison_performed = TRUE
+            ) AS max_similarity_score,
+
+            MEDIAN(ms2_matched_peak_count) FILTER (
+                WHERE ms2_comparison_performed = TRUE
+            ) AS median_matched_peak_count
+
+        FROM read_parquet(?)
+
+        WHERE match_name IS NOT NULL
+        AND TRIM(match_name) <> ''
+        """,
+        [str(parquet_path)],
+    ).fetchone()
+
+    status_rows = connection.execute(
+        """
+        SELECT
+            ms2_comparison_status,
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT feature_idx)
+                AS feature_count
+
+        FROM read_parquet(?)
+
+        WHERE match_name IS NOT NULL
+        AND TRIM(match_name) <> ''
+        AND ms2_comparison_status IS NOT NULL
+
+        GROUP BY ms2_comparison_status
+        ORDER BY ms2_comparison_status
+        """,
+        [str(parquet_path)],
+    ).fetchall()
+
+    (
+        database_reference_count,
+        experimental_spectrum_count,
+        comparison_count,
+        positive_count,
+        below_threshold_count,
+        no_matched_peaks_count,
+        not_compared_count,
+        median_similarity_score,
+        max_similarity_score,
+        median_matched_peak_count,
+    ) = aggregate
+
+    comparison_count = _safe_integer(
+        comparison_count
+    )
+    positive_count = _safe_integer(
+        positive_count
+    )
+
+    positive_rate = (
+        positive_count / comparison_count
+        if comparison_count > 0
+        else None
+    )
+
+    return {
+        "ms2_summary_available": True,
+        "ms2_database_reference_count":
+            _safe_integer(
+                database_reference_count
+            ),
+        "ms2_experimental_spectrum_count":
+            _safe_integer(
+                experimental_spectrum_count
+            ),
+        "ms2_comparison_count":
+            comparison_count,
+        "ms2_positive_count":
+            positive_count,
+        "ms2_below_threshold_count":
+            _safe_integer(
+                below_threshold_count
+            ),
+        "ms2_no_matched_peaks_count":
+            _safe_integer(
+                no_matched_peaks_count
+            ),
+        "ms2_not_compared_count":
+            _safe_integer(
+                not_compared_count
+            ),
+        "ms2_positive_rate":
+            positive_rate,
+        "ms2_median_similarity_score":
+            _safe_float(
+                median_similarity_score
+            ),
+        "ms2_max_similarity_score":
+            _safe_float(
+                max_similarity_score
+            ),
+        "ms2_median_matched_peak_count":
+            _safe_float(
+                median_matched_peak_count
+            ),
+        "ms2_status_distribution": [
+            {
+                "status": str(status),
+                "row_count":
+                    _safe_integer(row_count),
+                "feature_count":
+                    _safe_integer(feature_count),
+            }
+            for (
+                status,
+                row_count,
+                feature_count,
+            ) in status_rows
+        ],
+    }
 
 
 def summarize_identified_features(
@@ -134,6 +344,11 @@ def summarize_identified_features(
             """,
             [str(parquet_path)],
         ).fetchall()
+        ms2_summary = _summarize_ms2(
+            connection,
+            parquet_path,
+        )
+
     finally:
         connection.close()
 
@@ -250,4 +465,5 @@ def summarize_identified_features(
         "sample_statistics": sample_statistics,
         "confidence_distribution":
             confidence_distribution,
+        **ms2_summary,
     }
