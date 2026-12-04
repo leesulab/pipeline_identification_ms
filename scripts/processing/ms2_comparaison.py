@@ -584,6 +584,32 @@ class MS2Comparator:
 
             return row.name, empty_result
 
+def classify_ms2_comparison(
+    *,
+    has_database_reference: bool,
+    has_experimental_spectrum: bool,
+    comparison_performed: bool,
+    matched_peak_count: int,
+    similarity_score: float,
+    score_threshold: float,
+) -> str:
+    """Décrit l’état scientifique de la comparaison MS2."""
+    if not has_database_reference:
+        return "not_available"
+
+    if (
+        not has_experimental_spectrum
+        or not comparison_performed
+    ):
+        return "not_compared"
+
+    if matched_peak_count <= 0:
+        return "no_matched_peaks"
+
+    if similarity_score >= score_threshold:
+        return "above_threshold"
+
+    return "below_threshold"
 
 def has_ms2_peaks(value) -> bool:
     """Indique si une valeur contient des fragments MS2."""
@@ -649,6 +675,30 @@ def add_ms2_scores(matches_df: pd.DataFrame, identifier: object) -> None:
 
         # Initialisation
         matches_df['ms2_similarity_score'] = 0.0
+
+        score_threshold = float(
+            identification_config.ms2_score_threshold
+        )
+
+        matches_df[
+            "ms2_score_threshold_used"
+        ] = score_threshold
+
+        matches_df[
+            "ms2_comparison_performed"
+        ] = False
+
+        matches_df[
+            "ms2_comparison_status"
+        ] = "not_compared"
+
+        matches_df[
+            "ms2_score_margin"
+        ] = float("nan")
+
+        matches_df[
+            "ms2_score_applied_to_confidence"
+        ] = False
 
         matches_df[
             "ms2_reference_spectrum_index"
@@ -875,11 +925,108 @@ def add_ms2_scores(matches_df: pd.DataFrame, identifier: object) -> None:
                         column,
                     ] = result[result_field]
 
+        # Qualifier explicitement le résultat de chaque
+        # comparaison, y compris les scores nuls.
+        for index in matches_df.index:
+            has_database_reference = bool(
+                matches_df.at[index, "has_ms2_db"] == 1
+            )
+
+            has_experimental_spectrum = has_ms2_peaks(
+                matches_df.at[index, "peaks_mz_ms2"]
+            )
+
+            comparison_performed = (
+                matches_df.at[
+                    index,
+                    "ms2_reference_spectrum_index",
+                ]
+                is not None
+                and not pd.isna(
+                    matches_df.at[
+                        index,
+                        "ms2_reference_spectrum_index",
+                    ]
+                )
+            )
+
+            similarity_score = float(
+                matches_df.at[
+                    index,
+                    "ms2_similarity_score",
+                ]
+            )
+
+            matched_peak_count = int(
+                matches_df.at[
+                    index,
+                    "ms2_matched_peak_count",
+                ]
+            )
+
+            status = classify_ms2_comparison(
+                has_database_reference=(
+                    has_database_reference
+                ),
+                has_experimental_spectrum=(
+                    has_experimental_spectrum
+                ),
+                comparison_performed=(
+                    comparison_performed
+                ),
+                matched_peak_count=(
+                    matched_peak_count
+                ),
+                similarity_score=similarity_score,
+                score_threshold=score_threshold,
+            )
+
+            matches_df.at[
+                index,
+                "ms2_comparison_performed",
+            ] = comparison_performed
+
+            matches_df.at[
+                index,
+                "ms2_comparison_status",
+            ] = status
+
+            if comparison_performed:
+                matches_df.at[
+                    index,
+                    "ms2_score_margin",
+                ] = (
+                    similarity_score
+                    - score_threshold
+                )
+
+            # Les candidats déjà niveau 1 conservent leur
+            # classification historique. Leur score MS2 est
+            # affiché à titre informatif seulement.
+            matches_df.at[
+                index,
+                "ms2_score_applied_to_confidence",
+            ] = not bool(level1_mask.loc[index])
+
         # Recalcul des niveaux de confiance
         print("\n📊 Calcul des niveaux de confiance...")
         for idx in tqdm(matches_df.index, desc="Attribution niveaux"):
             if not level1_mask[idx]:
-                confidence_level, confidence_reason = assign_confidence_level(matches_df.loc[idx])
+                confidence_tolerances = {
+                    "mz_ppm": 10,
+                    "ccs_percent": 12,
+                    "rt_strict": 0.5,
+                    "rt_loose": 2.0,
+                    "ms2_score": score_threshold,
+                }
+
+                (
+                    confidence_level,
+                    confidence_reason,
+                ) = assign_confidence_level(
+                    matches_df.loc[idx],
+                    tolerances=confidence_tolerances,
+                )
                 matches_df.loc[idx, ['confidence_level', 'confidence_reason']] = [confidence_level, confidence_reason] 
 
         total_candidates = len(matches_df)

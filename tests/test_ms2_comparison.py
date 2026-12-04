@@ -4,6 +4,7 @@ from scipy.spatial.distance import cosine
 
 from scripts.processing.ms2_comparaison import (
     MS2Comparator,
+    classify_ms2_comparison,
 )
 
 
@@ -287,3 +288,48 @@ def test_similarity_result_keeps_best_reference():
         result["matched_mass_errors_ppm"],
         [0.0, 0.0],
     )
+
+
+def test_ms2_comparison_statuses():
+    common = {
+        "has_database_reference": True,
+        "has_experimental_spectrum": True,
+        "comparison_performed": True,
+        "score_threshold": 0.2,
+    }
+
+    assert classify_ms2_comparison(
+        **common,
+        matched_peak_count=5,
+        similarity_score=0.8,
+    ) == "above_threshold"
+
+    assert classify_ms2_comparison(
+        **common,
+        matched_peak_count=2,
+        similarity_score=0.15,
+    ) == "below_threshold"
+
+    assert classify_ms2_comparison(
+        **common,
+        matched_peak_count=0,
+        similarity_score=0.0,
+    ) == "no_matched_peaks"
+
+    assert classify_ms2_comparison(
+        has_database_reference=False,
+        has_experimental_spectrum=True,
+        comparison_performed=False,
+        matched_peak_count=0,
+        similarity_score=0.0,
+        score_threshold=0.2,
+    ) == "not_available"
+
+    assert classify_ms2_comparison(
+        has_database_reference=True,
+        has_experimental_spectrum=False,
+        comparison_performed=False,
+        matched_peak_count=0,
+        similarity_score=0.0,
+        score_threshold=0.2,
+    ) == "not_compared"
