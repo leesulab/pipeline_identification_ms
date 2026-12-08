@@ -117,6 +117,49 @@ class IdentificationConfig:
     ms2_fragment_tolerance_ppm: float = 10.0
     ms2_fragment_tolerance_da_min: float = 0.002
 
+    # Seuils servant uniquement à attribuer les niveaux
+    # de confiance. Ils sont indépendants des fenêtres de
+    # recherche et des tolérances d’appariement MS2.
+    confidence_model: Dict = field(
+        default_factory=lambda: {
+            "level_1": {
+                "mz_ppm": 5.0,
+                "ccs_exp_percent": 2.0,
+                "rt_obs_min": 0.1,
+                "ms2_score": 0.7,
+            },
+            "level_2a": {
+                "mz_ppm": 5.0,
+                "ccs_exp_percent": 2.0,
+                "rt_obs_min": 0.1,
+                "rt_pred_min": 0.83,
+                "ms2_score": 0.5,
+            },
+            "level_2b": {
+                "mz_ppm": 5.0,
+                "ccs_pred_percent": 8.0,
+                "rt_obs_min": 0.1,
+                "rt_pred_min": 0.83,
+                "ms2_score": 0.5,
+            },
+            "level_3": {
+                "mz_ppm": 5.0,
+                "ccs_exp_percent": 2.0,
+                "ccs_pred_percent": 8.0,
+                "rt_obs_min": 0.1,
+                "rt_pred_min": 0.83,
+            },
+            "level_4": {
+                "mz_ppm": 5.0,
+                "ccs_exp_percent": 2.0,
+                "ccs_pred_percent": 8.0,
+            },
+            "level_5": {
+                "mz_ppm": 5.0,
+            },
+        }
+    )
+
 @dataclass
 class MS2ExtractionConfig:
     """Configuration pour l'extraction MS2"""

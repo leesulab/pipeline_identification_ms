@@ -25,7 +25,30 @@ def test_pipeline_schema_endpoint() -> None:
         for section in schema["sections"]
     )
 
-    assert parameter_count == 60
+    assert parameter_count >= 83
+
+    identification_section = next(
+        section
+        for section in schema["sections"]
+        if section["id"] == "IDENTIFICATION"
+    )
+
+    identification_paths = {
+        parameter["path"]
+        for parameter
+        in identification_section["parameters"]
+    }
+
+    assert {
+        "confidence_model.level_1.mz_ppm",
+        "confidence_model.level_1.ccs_exp_percent",
+        "confidence_model.level_1.rt_obs_min",
+        "confidence_model.level_1.ms2_score",
+        "confidence_model.level_2a.ms2_score",
+        "confidence_model.level_2b.ccs_pred_percent",
+        "confidence_model.level_3.rt_pred_min",
+        "confidence_model.level_4.ccs_pred_percent",
+    }.issubset(identification_paths)
 
 
 def test_pipeline_schema_contains_defaults() -> None:

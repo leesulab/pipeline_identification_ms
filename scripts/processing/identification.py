@@ -261,15 +261,24 @@ class CompoundIdentifier:
                         
                         # Calcul des scores et niveau de confiance
                         score_details = calculate_match_scores(match_details, tolerances)
-                        confidence_level, confidence_reason = assign_confidence_level(match_details, tolerances)
+                        confidence_assignment = assign_confidence_level(
+                            match_details,
+                            confidence_model=(
+                                self.config.confidence_model
+                            ),
+                        )
                         
                         match_details.update({
                             'individual_scores': score_details['individual_scores'],
                             'global_score': score_details['global_score'],
                             'ccs_source': score_details['ccs_source'],
                             'rt_source': score_details['rt_source'],
-                            'confidence_level': confidence_level,
-                            'confidence_reason': confidence_reason
+                            'confidence_level':
+                                confidence_assignment.level,
+                            'confidence_sublevel':
+                                confidence_assignment.sublevel,
+                            'confidence_reason':
+                                confidence_assignment.reason
                         })
                         
                         all_matches.append(match_details)

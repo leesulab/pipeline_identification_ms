@@ -746,7 +746,6 @@ def add_ms2_scores(matches_df: pd.DataFrame, identifier: object) -> None:
             [] for _ in range(len(matches_df))
         ]
 
-        level1_mask = matches_df['confidence_level'] == 1
         
         # Pré-filtrage
         matches_to_analyze = matches_df[
@@ -1000,34 +999,46 @@ def add_ms2_scores(matches_df: pd.DataFrame, identifier: object) -> None:
                     - score_threshold
                 )
 
-            # Les candidats déjà niveau 1 conservent leur
-            # classification historique. Leur score MS2 est
-            # affiché à titre informatif seulement.
+            # Le MS2 intervient dans la classification finale
+            # uniquement lorsqu’une comparaison a été exécutée.
             matches_df.at[
                 index,
                 "ms2_score_applied_to_confidence",
-            ] = not bool(level1_mask.loc[index])
+            ] = comparison_performed
 
         # Recalcul des niveaux de confiance
         print("\n📊 Calcul des niveaux de confiance...")
-        for idx in tqdm(matches_df.index, desc="Attribution niveaux"):
-            if not level1_mask[idx]:
-                confidence_tolerances = {
-                    "mz_ppm": 10,
-                    "ccs_percent": 12,
-                    "rt_strict": 0.5,
-                    "rt_loose": 2.0,
-                    "ms2_score": score_threshold,
-                }
-
-                (
-                    confidence_level,
-                    confidence_reason,
-                ) = assign_confidence_level(
+        # Toutes les lignes sont reclassées après le
+        # calcul MS2. Le modèle de confiance est distinct
+        # des tolérances d’appariement des fragments.
+        for idx in tqdm(
+            matches_df.index,
+            desc="Attribution niveaux",
+        ):
+            confidence_assignment = (
+                assign_confidence_level(
                     matches_df.loc[idx],
-                    tolerances=confidence_tolerances,
+                    confidence_model=(
+                        identification_config
+                        .confidence_model
+                    ),
                 )
-                matches_df.loc[idx, ['confidence_level', 'confidence_reason']] = [confidence_level, confidence_reason] 
+            )
+
+            matches_df.at[
+                idx,
+                "confidence_level",
+            ] = confidence_assignment.level
+
+            matches_df.at[
+                idx,
+                "confidence_sublevel",
+            ] = confidence_assignment.sublevel
+
+            matches_df.at[
+                idx,
+                "confidence_reason",
+            ] = confidence_assignment.reason
 
         total_candidates = len(matches_df)
         unique_molecules = matches_df['match_name'].nunique()

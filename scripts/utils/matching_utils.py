@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from ..config.config import Config
 from typing import Optional, Dict, Tuple, Any
-
+from typing import NamedTuple
 
 def calculate_match_scores(
 	match: Dict[str, float],
@@ -81,75 +81,396 @@ def calculate_match_scores(
 		'rt_source': 'obs' if pd.notna(match['match_rt_obs']) else 'pred'
 	}
 
+class ConfidenceAssignment(NamedTuple):
+    """Résultat explicite de l’attribution de confiance."""
 
-def assign_confidence_level(match: Dict[str, Any], tolerances: Optional[Dict[str, float]] = None) -> Tuple[int, str]:
+    level: int
+    sublevel: str
+    reason: str
+
+def assign_confidence_level(
+    match: Dict[str, Any],
+    confidence_model: Optional[
+        Dict[str, Dict[str, float]]
+    ] = None,
+) -> ConfidenceAssignment:
     """
-    Assigne un niveau de confiance basé sur les critères de correspondance.
+    Attribue un niveau de confiance à partir de la nature
+    et de la qualité des preuves disponibles.
+
+    Les seuils de classification sont indépendants :
+    - des fenêtres de recherche des candidats ;
+    - des tolérances d’appariement des fragments MS2.
     """
-    if tolerances is None:
-        tolerances = {
-            'mz_ppm': 10,          
-            'ccs_percent': 12,     
-            'rt_strict': 0.5,      
-            'rt_loose': 2.0,       
-            'ms2_score': 0.2       
-        }
+    model = (
+        confidence_model
+        if confidence_model is not None
+        else Config.IDENTIFICATION.confidence_model
+    )
 
-    # Vérification mz
-    mz_ok = abs(match['mz_error_ppm']) <= tolerances['mz_ppm']
-    if not mz_ok:
-        return 5, "Match m/z hors tolérance"
+    def finite_number(
+        value: Any,
+        ) -> Optional[float]:
+        try:
+            numeric = float(value)
+        except (TypeError, ValueError):
+            return None
 
-    # Disponibilité des données
-    has_ccs_exp = pd.notna(match['match_ccs_exp'])
-    has_ccs_pred = pd.notna(match['match_ccs_pred'])
-    has_rt_obs = pd.notna(match['match_rt_obs'])
-    has_rt_pred = pd.notna(match['match_rt_pred'])
-    
-    # Vérification CCS
-    ccs_exp_ok = has_ccs_exp and abs(match['ccs_error_percent']) <= tolerances['ccs_percent']
-    ccs_pred_ok = has_ccs_pred and abs(match['ccs_error_percent']) <= tolerances['ccs_percent']
-    
-    # Vérification RT
-    rt_obs_strict = has_rt_obs and abs(match['rt_error_min']) <= tolerances['rt_strict']
-    rt_obs_loose = has_rt_obs and abs(match['rt_error_min']) <= tolerances['rt_loose']
-    rt_pred_loose = has_rt_pred and abs(match['rt_error_min']) <= tolerances['rt_loose']
-    
-    # Vérification MS2
-    ms2_ok = match.get('ms2_similarity_score', 0) >= tolerances['ms2_score']
+        return (
+            numeric
+            if np.isfinite(numeric)
+            else None
+        )
 
-    # Vérification si peaks_intensities_ms2 est vide
-    has_ms2_peaks = isinstance(match.get('peaks_intensities_ms2', []), (list, np.ndarray)) and len(match.get('peaks_intensities_ms2', [])) > 0
+    mz_error = finite_number(
+        match.get("mz_error_ppm")
+    )
+    rt_error = finite_number(
+        match.get("rt_error_min")
+    )
+    ccs_error = finite_number(
+        match.get("ccs_error_percent")
+    )
+    ms2_score = finite_number(
+        match.get("ms2_similarity_score")
+    )
 
-    # Niveau 1a: Match parfait sans MS2 (m/z + RT obs strict + CCS exp)
-    if rt_obs_strict and ccs_exp_ok:
-        if has_ms2_peaks:
-            match['has_ms2_db'] = 1
-            return 1, "Match parfait (RT obs strict + CCS exp)"
+    rt_source = str(
+        match.get("rt_source", "")
+    ).strip().lower()
+
+    ccs_source = str(
+        match.get("ccs_source", "")
+    ).strip().lower()
+
+    # Lors de l’identification initiale, les colonnes
+    # source ne sont pas encore nécessairement présentes.
+    # La priorité reste alors observé/expérimental.
+    if rt_source not in {"obs", "pred", "none"}:
+        if pd.notna(match.get("match_rt_obs")):
+            rt_source = "obs"
+        elif pd.notna(match.get("match_rt_pred")):
+            rt_source = "pred"
         else:
-            # Si pas de pics MS2, passer en niveau 2
-            return 2, "Match très probable (pas de pics MS2)"
-        
-    # Niveau 1b: Match parfait avec MS2
-    if rt_obs_strict and (ccs_exp_ok or ccs_pred_ok) and ms2_ok:
-        # Mettre has_ms2_db à 1 pour tous les niveaux 1
-        match['has_ms2_db'] = 1
-        return 1, "Match parfait (RT obs strict + CCS + MS2)"
+            rt_source = "none"
 
-    # Niveau 2: mz + RT loose + CCS + MS2
-    if (rt_obs_loose or rt_pred_loose) and (ccs_exp_ok or ccs_pred_ok) and ms2_ok:
-        return 2, "Match très probable (RT + CCS + MS2)"
+    if ccs_source not in {"exp", "pred", "none"}:
+        if pd.notna(match.get("match_ccs_exp")):
+            ccs_source = "exp"
+        elif pd.notna(match.get("match_ccs_pred")):
+            ccs_source = "pred"
+        else:
+            ccs_source = "none"
 
-    # Niveau 3: mz + CCS + (RT loose OU MS2)
-    if (ccs_exp_ok or ccs_pred_ok) and (rt_obs_loose or rt_pred_loose or ms2_ok):
-        return 3, "Match probable (CCS + [RT ou MS2])"
+    has_rt_obs = (
+        rt_source == "obs"
+        and pd.notna(match.get("match_rt_obs"))
+    )
 
-    # Niveau 4: mz + CCS
-    if ccs_exp_ok or ccs_pred_ok:
-        return 4, "Match possible (mz + CCS uniquement)"
+    has_rt_pred = (
+        rt_source == "pred"
+        and pd.notna(match.get("match_rt_pred"))
+    )
 
-    # Niveau 5: mz uniquement
-    return 5, "Match incertain (mz uniquement)"
+    has_ccs_exp = (
+        ccs_source == "exp"
+        and pd.notna(match.get("match_ccs_exp"))
+    )
+
+    has_ccs_pred = (
+        ccs_source == "pred"
+        and pd.notna(match.get("match_ccs_pred"))
+    )
+
+    ms2_performed = bool(
+        match.get(
+            "ms2_comparison_performed",
+            False,
+        )
+    )
+
+    # Une valeur par défaut n’est pas une comparaison.
+    ms2_available = (
+        ms2_performed
+        and ms2_score is not None
+    )
+
+    def within(
+        value: Optional[float],
+        threshold: float,
+    ) -> bool:
+        return (
+            value is not None
+            and abs(value) <= float(threshold)
+        )
+
+    level_1 = model["level_1"]
+    level_2a = model["level_2a"]
+    level_2b = model["level_2b"]
+    level_3 = model["level_3"]
+    level_4 = model["level_4"]
+    level_5 = model["level_5"]
+
+    mz_level_1 = within(
+        mz_error,
+        level_1["mz_ppm"],
+    )
+
+    ccs_exp_level_1 = (
+        has_ccs_exp
+        and within(
+            ccs_error,
+            level_1["ccs_exp_percent"],
+        )
+    )
+
+    rt_obs_level_1 = (
+        has_rt_obs
+        and within(
+            rt_error,
+            level_1["rt_obs_min"],
+        )
+    )
+
+    ms2_level_1 = (
+        ms2_available
+        and ms2_score
+        >= float(level_1["ms2_score"])
+    )
+
+    if (
+        mz_level_1
+        and ccs_exp_level_1
+        and rt_obs_level_1
+        and ms2_level_1
+    ):
+        return ConfidenceAssignment(
+            1,
+            "1",
+            (
+                "Structure confirmée : masse exacte, "
+                "CCS expérimental, RT observé et "
+                "comparaison MS2 forte"
+            ),
+        )
+
+    mz_level_2a = within(
+        mz_error,
+        level_2a["mz_ppm"],
+    )
+
+    ccs_exp_level_2a = (
+        has_ccs_exp
+        and within(
+            ccs_error,
+            level_2a[
+                "ccs_exp_percent"
+            ],
+        )
+    )
+
+    rt_level_2a = (
+        (
+            has_rt_obs
+            and within(
+                rt_error,
+                level_2a["rt_obs_min"],
+            )
+        )
+        or (
+            has_rt_pred
+            and within(
+                rt_error,
+                level_2a["rt_pred_min"],
+            )
+        )
+    )
+
+    ms2_level_2a = (
+        ms2_available
+        and ms2_score
+        >= float(level_2a["ms2_score"])
+    )
+
+    if (
+        mz_level_2a
+        and ccs_exp_level_2a
+        and rt_level_2a
+        and ms2_level_2a
+    ):
+        return ConfidenceAssignment(
+            2,
+            "2a",
+            (
+                "Structure probable 2a : CCS "
+                "expérimental, RT compatible et "
+                "comparaison MS2 concluante"
+            ),
+        )
+
+    mz_level_2b = within(
+        mz_error,
+        level_2b["mz_ppm"],
+    )
+
+    ccs_pred_level_2b = (
+        has_ccs_pred
+        and within(
+            ccs_error,
+            level_2b[
+                "ccs_pred_percent"
+            ],
+        )
+    )
+
+    rt_level_2b = (
+        (
+            has_rt_obs
+            and within(
+                rt_error,
+                level_2b["rt_obs_min"],
+            )
+        )
+        or (
+            has_rt_pred
+            and within(
+                rt_error,
+                level_2b["rt_pred_min"],
+            )
+        )
+    )
+
+    ms2_level_2b = (
+        ms2_available
+        and ms2_score
+        >= float(level_2b["ms2_score"])
+    )
+
+    if (
+        mz_level_2b
+        and ccs_pred_level_2b
+        and rt_level_2b
+        and ms2_level_2b
+    ):
+        return ConfidenceAssignment(
+            2,
+            "2b",
+            (
+                "Structure probable 2b : CCS "
+                "prédit, RT compatible et "
+                "comparaison MS2 concluante"
+            ),
+        )
+
+    mz_level_3 = within(
+        mz_error,
+        level_3["mz_ppm"],
+    )
+
+    ccs_level_3 = (
+        (
+            has_ccs_exp
+            and within(
+                ccs_error,
+                level_3[
+                    "ccs_exp_percent"
+                ],
+            )
+        )
+        or (
+            has_ccs_pred
+            and within(
+                ccs_error,
+                level_3[
+                    "ccs_pred_percent"
+                ],
+            )
+        )
+    )
+
+    rt_level_3 = (
+        (
+            has_rt_obs
+            and within(
+                rt_error,
+                level_3["rt_obs_min"],
+            )
+        )
+        or (
+            has_rt_pred
+            and within(
+                rt_error,
+                level_3["rt_pred_min"],
+            )
+        )
+    )
+
+    if (
+        mz_level_3
+        and ccs_level_3
+        and rt_level_3
+    ):
+        return ConfidenceAssignment(
+            3,
+            "3",
+            (
+                "Candidat plausible : masse exacte, "
+                "CCS et RT compatibles, mais preuve "
+                "MS2 insuffisante pour le niveau 2"
+            ),
+        )
+
+    mz_level_4 = within(
+        mz_error,
+        level_4["mz_ppm"],
+    )
+
+    ccs_level_4 = (
+        (
+            has_ccs_exp
+            and within(
+                ccs_error,
+                level_4[
+                    "ccs_exp_percent"
+                ],
+            )
+        )
+        or (
+            has_ccs_pred
+            and within(
+                ccs_error,
+                level_4[
+                    "ccs_pred_percent"
+                ],
+            )
+        )
+    )
+
+    if mz_level_4 and ccs_level_4:
+        return ConfidenceAssignment(
+            4,
+            "4",
+            (
+                "Formule ou candidat compatible "
+                "avec la masse exacte et le CCS"
+            ),
+        )
+
+    if within(
+        mz_error,
+        level_5["mz_ppm"],
+    ):
+        return ConfidenceAssignment(
+            5,
+            "5",
+            "Masse exacte d’intérêt uniquement",
+        )
+
+    return ConfidenceAssignment(
+        5,
+        "5",
+        "Correspondance m/z hors du seuil de confiance",
+    )
 
 def find_matches_asof(
 	peaks_df: pd.DataFrame,
@@ -299,16 +620,35 @@ def find_matches_window(
                     }
 
                     # Calcul des scores et du niveau de confiance
-                    score_details = calculate_match_scores(match_details)
-                    confidence_level, confidence_reason = assign_confidence_level(match_details)
+                    score_details = calculate_match_scores(
+                        match_details
+                    )
+
+                    confidence_assignment = (
+                        assign_confidence_level(
+                            match_details,
+                            confidence_model=(
+                                Config.IDENTIFICATION
+                                .confidence_model
+                            ),
+                        )
+                    )
 
                     match_details.update({
-                        'individual_scores': score_details['individual_scores'],
-                        'global_score': score_details['global_score'],
-                        'ccs_source': score_details['ccs_source'],
-                        'rt_source': score_details['rt_source'],
-                        'confidence_level': confidence_level,
-                        'confidence_reason': confidence_reason
+                        "individual_scores":
+                            score_details["individual_scores"],
+                        "global_score":
+                            score_details["global_score"],
+                        "ccs_source":
+                            score_details["ccs_source"],
+                        "rt_source":
+                            score_details["rt_source"],
+                        "confidence_level":
+                            confidence_assignment.level,
+                        "confidence_sublevel":
+                            confidence_assignment.sublevel,
+                        "confidence_reason":
+                            confidence_assignment.reason,
                     })
                     all_matches.append(match_details)
 
