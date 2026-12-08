@@ -212,6 +212,200 @@ PATH_METADATA: Dict[str, Dict[str, Any]] = {
 }
 
 
+
+# BEGIN CONFIDENCE MODEL METADATA
+
+CONFIDENCE_GROUP_LABELS = {
+    "level_1": (
+        "Niveau 1 · Structure confirmée"
+    ),
+    "level_2a": (
+        "Niveau 2a · Structure probable, "
+        "CCS expérimental"
+    ),
+    "level_2b": (
+        "Niveau 2b · Structure probable, "
+        "CCS prédit"
+    ),
+    "level_3": (
+        "Niveau 3 · Candidat plausible"
+    ),
+    "level_4": (
+        "Niveau 4 · CCS compatible"
+    ),
+    "level_5": (
+        "Niveau 5 · Masse exacte d’intérêt"
+    ),
+}
+
+CONFIDENCE_FIELD_METADATA = {
+    "mz_ppm": {
+        "label": "Tolérance m/z",
+        "unit": "ppm",
+        "minimum": 0.01,
+        "maximum": 100.0,
+        "step": 0.1,
+    },
+    "ccs_exp_percent": {
+        "label": (
+            "Tolérance CCS expérimental"
+        ),
+        "unit": "%",
+        "minimum": 0.0,
+        "maximum": 100.0,
+        "step": 0.1,
+    },
+    "ccs_pred_percent": {
+        "label": "Tolérance CCS prédit",
+        "unit": "%",
+        "minimum": 0.0,
+        "maximum": 100.0,
+        "step": 0.1,
+    },
+    "rt_obs_min": {
+        "label": "Tolérance RT observé",
+        "unit": "min",
+        "minimum": 0.0,
+        "step": 0.01,
+    },
+    "rt_pred_min": {
+        "label": "Tolérance RT prédit",
+        "unit": "min",
+        "minimum": 0.0,
+        "step": 0.01,
+    },
+    "ms2_score": {
+        "label": "Score MS2 minimal",
+        "minimum": 0.0,
+        "maximum": 1.0,
+        "step": 0.01,
+    },
+}
+
+CONFIDENCE_LEVEL_FIELDS = {
+    "level_1": (
+        "mz_ppm",
+        "ccs_exp_percent",
+        "rt_obs_min",
+        "ms2_score",
+    ),
+    "level_2a": (
+        "mz_ppm",
+        "ccs_exp_percent",
+        "rt_obs_min",
+        "rt_pred_min",
+        "ms2_score",
+    ),
+    "level_2b": (
+        "mz_ppm",
+        "ccs_pred_percent",
+        "rt_obs_min",
+        "rt_pred_min",
+        "ms2_score",
+    ),
+    "level_3": (
+        "mz_ppm",
+        "ccs_exp_percent",
+        "ccs_pred_percent",
+        "rt_obs_min",
+        "rt_pred_min",
+    ),
+    "level_4": (
+        "mz_ppm",
+        "ccs_exp_percent",
+        "ccs_pred_percent",
+    ),
+    "level_5": (
+        "mz_ppm",
+    ),
+}
+
+CONFIDENCE_LEVEL_METADATA: Dict[
+    str,
+    Dict[str, Any],
+] = {}
+
+for (
+    confidence_level,
+    field_names,
+) in CONFIDENCE_LEVEL_FIELDS.items():
+    group_label = CONFIDENCE_GROUP_LABELS[
+        confidence_level
+    ]
+
+    for field_name in field_names:
+        metadata = dict(
+            CONFIDENCE_FIELD_METADATA[
+                field_name
+            ]
+        )
+        metadata["group"] = group_label
+
+        path_name = (
+            "confidence_model."
+            f"{confidence_level}."
+            f"{field_name}"
+        )
+
+        CONFIDENCE_LEVEL_METADATA[
+            path_name
+        ] = metadata
+
+PATH_METADATA.update(
+    CONFIDENCE_LEVEL_METADATA
+)
+
+# Fenêtres servant à rechercher les candidats.
+# Elles ne définissent pas directement les niveaux.
+for candidate_path in (
+    "tolerances.mz_ppm",
+    "tolerances.ccs_percent",
+    "tolerances.rt_min",
+):
+    PATH_METADATA[
+        candidate_path
+    ]["group"] = "Recherche des candidats"
+
+PATH_METADATA[
+    "tolerances.mz_ppm"
+]["label"] = "Tolérance m/z de recherche"
+
+PATH_METADATA[
+    "tolerances.ccs_percent"
+]["label"] = "Tolérance CCS de recherche"
+
+PATH_METADATA[
+    "tolerances.rt_min"
+]["label"] = "Tolérance RT de recherche"
+
+# Seuil général utilisé pour le statut MS2 et le résumé.
+# Il est distinct des seuils MS2 des niveaux 1, 2a et 2b.
+PARAMETER_METADATA[
+    "ms2_score_threshold"
+]["group"] = "Rapport et statut MS2"
+
+PARAMETER_METADATA[
+    "ms2_score_threshold"
+]["label"] = (
+    "Seuil général de reporting MS2"
+)
+
+# Tolérances utilisées uniquement pour apparier les
+# fragments des spectres expérimental et de référence.
+for fragment_parameter in (
+    "ms2_fragment_tolerance_mode",
+    "ms2_fragment_tolerance_da",
+    "ms2_fragment_tolerance_ppm",
+    "ms2_fragment_tolerance_da_min",
+):
+    PARAMETER_METADATA[
+        fragment_parameter
+    ]["group"] = (
+        "Appariement des fragments MS2"
+    )
+
+# END CONFIDENCE MODEL METADATA
+
 def get_parameter_metadata(
     path: str,
 ) -> Dict[str, Any]:
