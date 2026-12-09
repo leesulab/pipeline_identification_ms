@@ -55,6 +55,7 @@ from api.pipeline_validation import (
 )
 
 from api.jobs import (
+    delete_job,
     create_job,
     get_job_dir,
     list_jobs,
@@ -739,6 +740,44 @@ def get_pipeline_job(job_id: str) -> JobResponse:
     return JobResponse(**job)
 
 
+class JobDeletionResponse(BaseModel):
+    """Résultat de la suppression définitive d’un job."""
+
+    job_id: str
+    deleted: bool
+    deleted_size_bytes: int
+
+
+@app.delete(
+    "/api/v1/jobs/{job_id}",
+    response_model=JobDeletionResponse,
+    tags=["Jobs"],
+)
+def delete_pipeline_job(
+    job_id: str,
+) -> JobDeletionResponse:
+    """Supprime définitivement un job non actif."""
+    try:
+        result = delete_job(job_id)
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+    except RuntimeError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(error),
+        ) from error
+
+    return JobDeletionResponse(**result)
+
+
 class JobFileResponse(BaseModel):
     """Métadonnées d'un fichier appartenant à un job."""
 
@@ -1376,6 +1415,7 @@ app.add_middleware(
     allow_methods=[
         "GET",
         "POST",
+        "DELETE",
         "OPTIONS",
     ],
     allow_headers=[

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -10,7 +11,7 @@ from api.pipeline_runtime import (
     pipeline_configuration_scope,
 )
 
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 
 DEFAULT_JOBS_DIR = Path(__file__).parent.parent / "jobs"
@@ -253,6 +254,113 @@ def list_jobs() -> List[Dict[str, Any]]:
     )
 
     return jobs
+
+
+
+def _validate_job_id(job_id: str) -> str:
+    """Valide et normalise un identifiant UUID de job."""
+    try:
+        normalized = str(UUID(job_id))
+    except (ValueError, TypeError, AttributeError) as error:
+        raise ValueError(
+            "Identifiant de job invalide."
+        ) from error
+
+    if normalized != job_id.lower():
+        raise ValueError(
+            "Identifiant de job invalide."
+        )
+
+    return normalized
+
+
+def _directory_size_bytes(directory: Path) -> int:
+    """Calcule la taille totale des fichiers d’un dossier."""
+    total = 0
+
+    for path in directory.rglob("*"):
+        if not path.is_file():
+            continue
+
+        try:
+            total += path.stat().st_size
+        except FileNotFoundError:
+            # Un fichier temporaire peut disparaître entre
+            # l’énumération et la lecture de ses métadonnées.
+            continue
+
+    return total
+
+
+def delete_job(job_id: str) -> Dict[str, Any]:
+    """
+    Supprime définitivement un job non actif.
+
+    La cible doit être un enfant direct du dossier racine
+    des jobs et son état persistant doit être lisible.
+    """
+    normalized_job_id = _validate_job_id(job_id)
+    job = read_job(normalized_job_id)
+
+    if job.get("status") == "running":
+        raise RuntimeError(
+            "Un job en cours d’exécution ne peut pas "
+            "être supprimé."
+        )
+
+    jobs_dir = get_jobs_dir().resolve()
+    job_dir = get_job_dir(
+        normalized_job_id
+    ).resolve()
+
+    try:
+        relative_job_dir = job_dir.relative_to(
+            jobs_dir
+        )
+    except ValueError as error:
+        raise ValueError(
+            "Le dossier du job sort du répertoire "
+            "autorisé."
+        ) from error
+
+    if (
+        len(relative_job_dir.parts) != 1
+        or relative_job_dir.name
+        != normalized_job_id
+    ):
+        raise ValueError(
+            "Chemin de job invalide."
+        )
+
+    if not job_dir.exists() or not job_dir.is_dir():
+        raise FileNotFoundError(
+            f"Job introuvable : {normalized_job_id}"
+        )
+
+    working_dir = Path(
+        str(job.get("working_dir", ""))
+    ).expanduser().resolve()
+
+    if working_dir != job_dir:
+        raise ValueError(
+            "Le dossier de travail enregistré ne "
+            "correspond pas au dossier du job."
+        )
+
+    deleted_size_bytes = _directory_size_bytes(
+        job_dir
+    )
+
+    shutil.rmtree(job_dir)
+
+    return {
+        "job_id": normalized_job_id,
+        "deleted": True,
+        "deleted_size_bytes": (
+            deleted_size_bytes
+        ),
+    }
+
 
 
 def recover_interrupted_jobs() -> List[Dict[str, Any]]:
