@@ -169,3 +169,70 @@ def test_preset_rejects_missing_configuration() -> None:
         "ou invalide."
         in errors
     )
+
+
+def test_legacy_preset_receives_confidence_defaults():
+    """Un preset ancien est complété sans perdre ses valeurs."""
+    legacy_preset = {
+        "format_version": 1,
+        "schema_version": 1,
+        "id": "legacy-identification",
+        "name": "Ancienne configuration",
+        "description": "Preset antérieur au modèle de confiance.",
+        "built_in": False,
+        "created_at": None,
+        "configuration": {
+            "IDENTIFICATION": {
+                "tolerances": {
+                    "mz_ppm": 4.0,
+                    "ccs_percent": 7.0,
+                    "rt_min": 0.2,
+                },
+                "weights": {
+                    "mz": 0.4,
+                    "ccs": 0.4,
+                    "rt": 0.2,
+                },
+            },
+        },
+    }
+
+    normalized, errors = validate_pipeline_preset(
+        legacy_preset
+    )
+
+    assert errors == []
+    assert normalized is not None
+
+    identification = normalized[
+        "configuration"
+    ]["IDENTIFICATION"]
+
+    # Les valeurs historiques explicitement fournies
+    # doivent rester inchangées.
+    assert identification["tolerances"] == {
+        "mz_ppm": 4.0,
+        "ccs_percent": 7.0,
+        "rt_min": 0.2,
+    }
+
+    # Le nouveau modèle est ajouté depuis les valeurs
+    # par défaut du schéma courant.
+    confidence = identification[
+        "confidence_model"
+    ]
+
+    assert confidence["level_1"] == {
+        "mz_ppm": 5.0,
+        "ccs_exp_percent": 2.0,
+        "rt_obs_min": 0.1,
+        "ms2_score": 0.7,
+    }
+
+    assert confidence["level_2a"][
+        "ms2_score"
+    ] == 0.5
+
+    assert confidence["level_2b"][
+        "ccs_pred_percent"
+    ] == 8.0
