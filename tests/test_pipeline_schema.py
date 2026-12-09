@@ -26,7 +26,7 @@ def test_pipeline_schema_flattens_nested_parameters() -> None:
     assert "weights.rt" in parameter_paths
 
 
-def test_pipeline_schema_contains_60_editable_values() -> None:
+def test_pipeline_schema_contains_expected_editable_values() -> None:
     schema = build_pipeline_schema()
 
     parameter_count = sum(
@@ -34,8 +34,30 @@ def test_pipeline_schema_contains_60_editable_values() -> None:
         for section in schema["sections"]
     )
 
-    assert parameter_count == 60
+    assert parameter_count == 83
 
+    identification = next(
+        section
+        for section in schema["sections"]
+        if section["id"] == "IDENTIFICATION"
+    )
+
+    paths = {
+        parameter["path"]
+        for parameter in identification["parameters"]
+    }
+
+    assert {
+        "confidence_model.level_1.mz_ppm",
+        "confidence_model.level_1.ccs_exp_percent",
+        "confidence_model.level_1.rt_obs_min",
+        "confidence_model.level_1.ms2_score",
+        "confidence_model.level_2a.ms2_score",
+        "confidence_model.level_2b.ccs_pred_percent",
+        "confidence_model.level_3.rt_pred_min",
+        "confidence_model.level_4.ccs_pred_percent",
+        "confidence_model.level_5.mz_ppm",
+    }.issubset(paths)
 
 def test_pipeline_schema_preserves_defaults() -> None:
     schema = build_pipeline_schema()
