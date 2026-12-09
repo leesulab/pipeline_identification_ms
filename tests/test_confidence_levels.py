@@ -153,3 +153,43 @@ def test_observed_rt_does_not_fall_back_to_prediction():
 
     assert assignment.level != 1
     assert assignment.level != 2
+
+
+def test_separate_experimental_ccs_error_is_used():
+    match = base_match()
+    match.update({
+        "ccs_source": "exp",
+        "ccs_error_exp_percent": 1.5,
+        "ccs_error_pred_percent": 7.5,
+        "ccs_error_percent": 99.0,
+        "ms2_similarity_score": 0.8,
+    })
+
+    assignment = assign_confidence_level(match)
+
+    assert assignment.level == 1
+    assert assignment.sublevel == "1"
+
+
+def test_separate_predicted_errors_are_used():
+    match = base_match()
+    match.update({
+        "match_ccs_exp": None,
+        "match_ccs_pred": 150.0,
+        "ccs_source": "pred",
+        "ccs_error_exp_percent": None,
+        "ccs_error_pred_percent": 5.0,
+        "ccs_error_percent": 99.0,
+        "match_rt_obs": None,
+        "match_rt_pred": 5.0,
+        "rt_source": "pred",
+        "rt_error_obs_min": None,
+        "rt_error_pred_min": 0.5,
+        "rt_error_min": 99.0,
+        "ms2_similarity_score": 0.6,
+    })
+
+    assignment = assign_confidence_level(match)
+
+    assert assignment.level == 2
+    assert assignment.sublevel == "2b"

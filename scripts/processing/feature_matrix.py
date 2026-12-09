@@ -13,7 +13,6 @@ from tqdm import tqdm
 import multiprocessing
 from ..processing.identification import CompoundIdentifier
 from ..processing.ms2_comparaison import add_ms2_scores
-from ..utils.matching_utils import find_matches_window
 from ..config.config import Config
 
 class FeatureProcessor:
@@ -588,23 +587,10 @@ class FeatureProcessor:
         identifier: CompoundIdentifier
     ) -> pd.DataFrame:
         """Identifie les features dans la base de données."""
-        db = identifier.db.copy()
-        db = db.sort_values('mz')
-        db_mz = db['mz'].values
-
         all_matches = []
         
         for idx, feature in tqdm(feature_df.iterrows(), total=len(feature_df),
                                desc="Identification"):
-            mz_tolerance = feature['mz'] * Config.IDENTIFICATION.tolerances['mz_ppm'] * 1e-6
-            mz_min, mz_max = feature['mz'] - mz_tolerance, feature['mz'] + mz_tolerance
-
-            idx_start = np.searchsorted(db_mz, mz_min, side='left')
-            idx_end = np.searchsorted(db_mz, mz_max, side='right')
-
-            if idx_start == idx_end:
-                continue
-
             feature_data = pd.DataFrame([{
                 'mz': feature['mz'],
                 'retention_time': feature['retention_time'],
@@ -613,9 +599,13 @@ class FeatureProcessor:
                 'intensity': feature['intensity']
             }])
 
-            matches_for_feature = find_matches_window(
-                feature_data,
-                db.iloc[idx_start:idx_end]
+            matches_for_feature = (
+                identifier.find_matches_vectorized(
+                    peaks_df=feature_data,
+                    tolerances=(
+                        Config.IDENTIFICATION.tolerances
+                    ),
+                )
             )
             
             if not matches_for_feature.empty:

@@ -125,11 +125,51 @@ def assign_confidence_level(
     mz_error = finite_number(
         match.get("mz_error_ppm")
     )
-    rt_error = finite_number(
+    rt_source_hint = str(
+        match.get("rt_source", "")
+    ).strip().lower()
+
+    ccs_source_hint = str(
+        match.get("ccs_source", "")
+    ).strip().lower()
+
+    rt_error_obs = finite_number(
+        match.get("rt_error_obs_min")
+    )
+    rt_error_pred = finite_number(
+        match.get("rt_error_pred_min")
+    )
+
+    ccs_error_exp = finite_number(
+        match.get("ccs_error_exp_percent")
+    )
+    ccs_error_pred = finite_number(
+        match.get("ccs_error_pred_percent")
+    )
+
+    # Compatibilité avec les anciens résultats ne
+    # contenant que les colonnes canoniques.
+    legacy_rt_error = finite_number(
         match.get("rt_error_min")
     )
-    ccs_error = finite_number(
+    legacy_ccs_error = finite_number(
         match.get("ccs_error_percent")
+    )
+
+    rt_error = (
+        rt_error_obs
+        if rt_source_hint == "obs"
+        else rt_error_pred
+        if rt_source_hint == "pred"
+        else legacy_rt_error
+    )
+
+    ccs_error = (
+        ccs_error_exp
+        if ccs_source_hint == "exp"
+        else ccs_error_pred
+        if ccs_source_hint == "pred"
+        else legacy_ccs_error
     )
     ms2_score = finite_number(
         match.get("ms2_similarity_score")

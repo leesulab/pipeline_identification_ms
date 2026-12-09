@@ -355,8 +355,14 @@ PATH_METADATA.update(
     CONFIDENCE_LEVEL_METADATA
 )
 
-# Fenêtres servant à rechercher les candidats.
-# Elles ne définissent pas directement les niveaux.
+# Fenêtres de présélection utilisées pour rechercher les
+# entrées compatibles dans la base. Elles interviennent
+# avant le calcul MS2 et avant l’attribution du niveau de
+# confiance.
+candidate_search_group = (
+    "Présélection des candidats dans la base"
+)
+
 for candidate_path in (
     "tolerances.mz_ppm",
     "tolerances.ccs_percent",
@@ -364,19 +370,43 @@ for candidate_path in (
 ):
     PATH_METADATA[
         candidate_path
-    ]["group"] = "Recherche des candidats"
+    ]["group"] = candidate_search_group
 
 PATH_METADATA[
     "tolerances.mz_ppm"
-]["label"] = "Tolérance m/z de recherche"
+].update({
+    "label": "Fenêtre de masse exacte",
+    "description": (
+        "Écart m/z maximal autorisé pour qu’une entrée "
+        "de la base soit conservée comme candidat. "
+        "Ce paramètre intervient avant l’attribution du "
+        "niveau de confiance."
+    ),
+})
 
 PATH_METADATA[
     "tolerances.ccs_percent"
-]["label"] = "Tolérance CCS de recherche"
+].update({
+    "label": "Fenêtre CCS de présélection",
+    "description": (
+        "Écart CCS maximal utilisé pour présélectionner "
+        "les candidats dans la base. La valeur de 8 % "
+        "constitue une fenêtre de recherche et non le "
+        "seuil CCS expérimental des niveaux 1 ou 2a."
+    ),
+})
 
 PATH_METADATA[
     "tolerances.rt_min"
-]["label"] = "Tolérance RT de recherche"
+].update({
+    "label": "Fenêtre RT de présélection",
+    "description": (
+        "Écart de temps de rétention maximal utilisé "
+        "pendant la recherche initiale des candidats. "
+        "Ce seuil est distinct des critères RT propres "
+        "aux niveaux de confiance."
+    ),
+})
 
 # Seuil général utilisé pour le statut MS2 et le résumé.
 # Il est distinct des seuils MS2 des niveaux 1, 2a et 2b.

@@ -175,49 +175,154 @@ class CompoundIdentifier:
                     # Traitement vectorisé des correspondances
                     matched_db = self.db.iloc[matched_db_indices]
                     
-                    # Calcul vectorisé des erreurs
-                    rt_errors = np.full(len(matched_db), np.inf)
-                    ccs_errors = np.full(len(matched_db), np.inf)
-                    
-                    # RT errors
-                    obs_rt_mask = pd.notna(matched_db['Observed_RT'])
-                    pred_rt_mask = pd.notna(matched_db['Predicted_RT'])
-                    
-                    if obs_rt_mask.any():
-                        rt_errors[obs_rt_mask] = np.abs(
-                            peak.retention_time - matched_db.loc[obs_rt_mask, 'Observed_RT']
-                        )
-                    if pred_rt_mask.any():
-                        rt_errors[pred_rt_mask] = np.minimum(
-                            rt_errors[pred_rt_mask],
-                            np.abs(peak.retention_time - matched_db.loc[pred_rt_mask, 'Predicted_RT'])
-                        )
-                    
-                    # CCS errors
-                    exp_ccs_mask = pd.notna(matched_db['ccs_exp'])
-                    pred_ccs_mask = pd.notna(matched_db['ccs_pred'])
-                    
-                    if exp_ccs_mask.any():
-                        ccs_errors[exp_ccs_mask] = np.abs(
-                            (peak.CCS - matched_db.loc[exp_ccs_mask, 'ccs_exp']) / 
-                            matched_db.loc[exp_ccs_mask, 'ccs_exp'] * 100
-                        )
-                    if pred_ccs_mask.any():
-                        ccs_errors[pred_ccs_mask] = np.minimum(
-                            ccs_errors[pred_ccs_mask],
-                            np.abs((peak.CCS - matched_db.loc[pred_ccs_mask, 'ccs_pred']) / 
-                                 matched_db.loc[pred_ccs_mask, 'ccs_pred'] * 100)
-                        )
-                    
-                    # Filtrage final
-                    valid_matches = (
-                        (rt_errors <= tolerances['rt_min']) | 
-                        (rt_errors == np.inf)
-                    ) & (
-                        (ccs_errors <= tolerances['ccs_percent']) | 
-                        (ccs_errors == np.inf)
+                    # Conserver séparément les erreurs calculées
+                    # pour les références observées/expérimentales
+                    # et pour les valeurs prédites.
+                    match_count = len(matched_db)
+
+                    rt_obs_errors = np.full(
+                        match_count,
+                        np.inf,
+                        dtype=float,
                     )
-                    
+                    rt_pred_errors = np.full(
+                        match_count,
+                        np.inf,
+                        dtype=float,
+                    )
+                    ccs_exp_errors = np.full(
+                        match_count,
+                        np.inf,
+                        dtype=float,
+                    )
+                    ccs_pred_errors = np.full(
+                        match_count,
+                        np.inf,
+                        dtype=float,
+                    )
+
+                    obs_rt_mask = pd.notna(
+                        matched_db["Observed_RT"]
+                    ).to_numpy()
+                    pred_rt_mask = pd.notna(
+                        matched_db["Predicted_RT"]
+                    ).to_numpy()
+
+                    if obs_rt_mask.any():
+                        rt_obs_values = matched_db.loc[
+                            obs_rt_mask,
+                            "Observed_RT",
+                        ].to_numpy(dtype=float)
+
+                        rt_obs_errors[obs_rt_mask] = np.abs(
+                            float(peak.retention_time)
+                            - rt_obs_values
+                        )
+
+                    if pred_rt_mask.any():
+                        rt_pred_values = matched_db.loc[
+                            pred_rt_mask,
+                            "Predicted_RT",
+                        ].to_numpy(dtype=float)
+
+                        rt_pred_errors[pred_rt_mask] = np.abs(
+                            float(peak.retention_time)
+                            - rt_pred_values
+                        )
+
+                    exp_ccs_mask = pd.notna(
+                        matched_db["ccs_exp"]
+                    ).to_numpy()
+                    pred_ccs_mask = pd.notna(
+                        matched_db["ccs_pred"]
+                    ).to_numpy()
+
+                    if exp_ccs_mask.any():
+                        experimental_ccs = matched_db.loc[
+                            exp_ccs_mask,
+                            "ccs_exp",
+                        ].to_numpy(dtype=float)
+
+                        ccs_exp_errors[exp_ccs_mask] = np.abs(
+                            (
+                                float(peak.CCS)
+                                - experimental_ccs
+                            )
+                            / experimental_ccs
+                            * 100.0
+                        )
+
+                    if pred_ccs_mask.any():
+                        predicted_ccs = matched_db.loc[
+                            pred_ccs_mask,
+                            "ccs_pred",
+                        ].to_numpy(dtype=float)
+
+                        ccs_pred_errors[pred_ccs_mask] = np.abs(
+                            (
+                                float(peak.CCS)
+                                - predicted_ccs
+                            )
+                            / predicted_ccs
+                            * 100.0
+                        )
+
+                    confidence_model = self.config.confidence_model
+
+                    rt_obs_limit = max(
+                        float(level.get('rt_obs_min', 0.0))
+                        for level in confidence_model.values()
+                    )
+                    rt_pred_limit = max(
+                        float(level.get('rt_pred_min', 0.0))
+                        for level in confidence_model.values()
+                    )
+                    ccs_exp_limit = max(
+                        float(level.get('ccs_exp_percent', 0.0))
+                        for level in confidence_model.values()
+                    )
+                    ccs_pred_limit = max(
+                        float(level.get('ccs_pred_percent', 0.0))
+                        for level in confidence_model.values()
+                    )
+
+                    # Une mesure observée ou expérimentale est
+                    # prioritaire sur une prédiction disponible.
+                    rt_has_observed = np.isfinite(rt_obs_errors)
+                    rt_has_predicted = np.isfinite(rt_pred_errors)
+
+                    rt_compatible = np.where(
+                        rt_has_observed,
+                        rt_obs_errors <= rt_obs_limit,
+                        np.where(
+                            rt_has_predicted,
+                            rt_pred_errors <= rt_pred_limit,
+                            True,
+                        ),
+                    )
+
+                    ccs_has_experimental = np.isfinite(
+                        ccs_exp_errors
+                    )
+                    ccs_has_predicted = np.isfinite(
+                        ccs_pred_errors
+                    )
+
+                    ccs_compatible = np.where(
+                        ccs_has_experimental,
+                        ccs_exp_errors <= ccs_exp_limit,
+                        np.where(
+                            ccs_has_predicted,
+                            ccs_pred_errors <= ccs_pred_limit,
+                            True,
+                        ),
+                    )
+
+                    valid_matches = (
+                        rt_compatible
+                        & ccs_compatible
+                    )
+
                     if not valid_matches.any():
                         continue
                         
@@ -241,8 +346,86 @@ class CompoundIdentifier:
                             'match_ccs_pred': match.ccs_pred,
                             'match_rt_obs': match.Observed_RT,
                             'match_rt_pred': match.Predicted_RT,
-                            'rt_error_min': rt_errors[match_idx] if rt_errors[match_idx] != np.inf else None,
-                            'ccs_error_percent': ccs_errors[match_idx] if ccs_errors[match_idx] != np.inf else None,
+                            "rt_error_obs_min": (
+                                float(rt_obs_errors[match_idx])
+                                if np.isfinite(
+                                    rt_obs_errors[match_idx]
+                                )
+                                else None
+                            ),
+                            "rt_error_pred_min": (
+                                float(rt_pred_errors[match_idx])
+                                if np.isfinite(
+                                    rt_pred_errors[match_idx]
+                                )
+                                else None
+                            ),
+                            "ccs_error_exp_percent": (
+                                float(ccs_exp_errors[match_idx])
+                                if np.isfinite(
+                                    ccs_exp_errors[match_idx]
+                                )
+                                else None
+                            ),
+                            "ccs_error_pred_percent": (
+                                float(ccs_pred_errors[match_idx])
+                                if np.isfinite(
+                                    ccs_pred_errors[match_idx]
+                                )
+                                else None
+                            ),
+                            "rt_source": (
+                                "obs"
+                                if np.isfinite(
+                                    rt_obs_errors[match_idx]
+                                )
+                                else (
+                                    "pred"
+                                    if np.isfinite(
+                                        rt_pred_errors[match_idx]
+                                    )
+                                    else "none"
+                                )
+                            ),
+                            "ccs_source": (
+                                "exp"
+                                if np.isfinite(
+                                    ccs_exp_errors[match_idx]
+                                )
+                                else (
+                                    "pred"
+                                    if np.isfinite(
+                                        ccs_pred_errors[match_idx]
+                                    )
+                                    else "none"
+                                )
+                            ),
+                            "rt_error_min": (
+                                float(rt_obs_errors[match_idx])
+                                if np.isfinite(
+                                    rt_obs_errors[match_idx]
+                                )
+                                else (
+                                    float(rt_pred_errors[match_idx])
+                                    if np.isfinite(
+                                        rt_pred_errors[match_idx]
+                                    )
+                                    else None
+                                )
+                            ),
+                            "ccs_error_percent": (
+                                float(ccs_exp_errors[match_idx])
+                                if np.isfinite(
+                                    ccs_exp_errors[match_idx]
+                                )
+                                else (
+                                    float(ccs_pred_errors[match_idx])
+                                    if np.isfinite(
+                                        ccs_pred_errors[match_idx]
+                                    )
+                                    else None
+                                )
+                            ),
                             'has_ms2_db': match.has_ms2_db,
                             'molecule_id': match.molecule_id
                         }
@@ -271,8 +454,8 @@ class CompoundIdentifier:
                         match_details.update({
                             'individual_scores': score_details['individual_scores'],
                             'global_score': score_details['global_score'],
-                            'ccs_source': score_details['ccs_source'],
-                            'rt_source': score_details['rt_source'],
+                            "ccs_source": match_details["ccs_source"],
+                            "rt_source": match_details["rt_source"],
                             'confidence_level':
                                 confidence_assignment.level,
                             'confidence_sublevel':
