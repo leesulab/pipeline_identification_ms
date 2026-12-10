@@ -184,12 +184,23 @@ class TablePreviewResponse(BaseModel):
     )
 
 
+class ConfidenceSublevelEntry(BaseModel):
+    """Répartition détaillée d’un sous-niveau."""
+
+    confidence_sublevel: str
+    row_count: int
+    feature_count: int
+
+
 class ConfidenceDistributionEntry(BaseModel):
     """Répartition des résultats par niveau de confiance."""
 
     confidence_level: int
     row_count: int
     feature_count: int
+    sublevels: List[
+        ConfidenceSublevelEntry
+    ] = Field(default_factory=list)
 
 
 class SampleIdentificationStatistics(BaseModel):
@@ -346,7 +357,7 @@ app = FastAPI(
         "API d'exécution de la pipeline d'identification HRMS "
         "utilisée par LASSO."
     ),
-    version="1.2.1",
+    version="1.3.0",
 )
 
 

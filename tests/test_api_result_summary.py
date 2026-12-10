@@ -161,21 +161,25 @@ def test_result_summary_endpoint(
             "confidence_level": 1,
             "row_count": 1,
             "feature_count": 1,
+        "sublevels": [],
         },
         {
             "confidence_level": 2,
             "row_count": 1,
             "feature_count": 1,
+        "sublevels": [],
         },
         {
             "confidence_level": 3,
             "row_count": 1,
             "feature_count": 1,
+        "sublevels": [],
         },
         {
             "confidence_level": 5,
             "row_count": 1,
             "feature_count": 1,
+        "sublevels": [],
         },
     ]
 

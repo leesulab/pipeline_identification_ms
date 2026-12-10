@@ -54,7 +54,15 @@ def create_identification_table(
                     5.0,
                     2.0,
                 ],
-                "samples": [
+                "confidence_sublevel": [
+                "1",
+                "2a",
+                "3",
+                None,
+                "5",
+                "2b",
+            ],
+            "samples": [
                     "sample_a,sample_b",
                     "sample_a,sample_b",
                     "sample_b",
@@ -135,21 +143,54 @@ def test_identification_summary(
             "confidence_level": 1,
             "row_count": 1,
             "feature_count": 1,
+            "sublevels": [
+                {
+                    "confidence_sublevel": "1",
+                    "row_count": 1,
+                    "feature_count": 1,
+                },
+            ],
         },
         {
             "confidence_level": 2,
             "row_count": 2,
             "feature_count": 2,
+            "sublevels": [
+                {
+                    "confidence_sublevel": "2a",
+                    "row_count": 1,
+                    "feature_count": 1,
+                },
+                {
+                    "confidence_sublevel": "2b",
+                    "row_count": 1,
+                    "feature_count": 1,
+                },
+            ],
         },
         {
             "confidence_level": 3,
             "row_count": 1,
             "feature_count": 1,
+            "sublevels": [
+                {
+                    "confidence_sublevel": "3",
+                    "row_count": 1,
+                    "feature_count": 1,
+                },
+            ],
         },
         {
             "confidence_level": 5,
             "row_count": 1,
             "feature_count": 1,
+            "sublevels": [
+                {
+                    "confidence_sublevel": "5",
+                    "row_count": 1,
+                    "feature_count": 1,
+                },
+            ],
         },
     ]
 

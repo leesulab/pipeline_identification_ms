@@ -273,14 +273,27 @@ def summarize_identified_features(
             [str(parquet_path)],
         ).fetchone()
 
+        parquet_columns = {
+            str(row[0])
+            for row in connection.execute(
+                "DESCRIBE SELECT * FROM read_parquet(?)",
+                [str(parquet_path)],
+            ).fetchall()
+        }
+
+        has_confidence_sublevel = (
+            "confidence_sublevel"
+            in parquet_columns
+        )
+
         confidence_rows = connection.execute(
             """
             SELECT
-                CAST(confidence_level AS INTEGER)
-                    AS confidence_level,
-                COUNT(*) AS row_count,
-                COUNT(DISTINCT feature_idx)
-                    AS feature_count
+            CAST(confidence_level AS INTEGER)
+            AS confidence_level,
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT feature_idx)
+            AS feature_count
             FROM read_parquet(?)
             WHERE confidence_level IS NOT NULL
             GROUP BY confidence_level
@@ -288,6 +301,40 @@ def summarize_identified_features(
             """,
             [str(parquet_path)],
         ).fetchall()
+
+        if has_confidence_sublevel:
+            confidence_sublevel_rows = (
+                connection.execute(
+                    """
+                    SELECT
+                    CAST(confidence_level AS INTEGER)
+                    AS confidence_level,
+                    CAST(confidence_sublevel AS VARCHAR)
+                    AS confidence_sublevel,
+                    COUNT(*) AS row_count,
+                    COUNT(DISTINCT feature_idx)
+                    AS feature_count
+                    FROM read_parquet(?)
+                    WHERE confidence_level IS NOT NULL
+                    AND confidence_sublevel IS NOT NULL
+                    AND TRIM(
+                        CAST(
+                            confidence_sublevel
+                            AS VARCHAR
+                        )
+                    ) <> ''
+                    GROUP BY
+                        confidence_level,
+                        confidence_sublevel
+                    ORDER BY
+                        confidence_level,
+                        confidence_sublevel
+                    """,
+                    [str(parquet_path)],
+                ).fetchall()
+            )
+        else:
+            confidence_sublevel_rows = []
 
         sample_statistics_rows = connection.execute(
             """
@@ -431,12 +478,43 @@ def summarize_identified_features(
             }
         )
 
+    sublevels_by_level = {}
+
+    for (
+        level,
+        sublevel,
+        sublevel_rows,
+        sublevel_features,
+    ) in confidence_sublevel_rows:
+        numeric_level = int(level)
+
+        sublevels_by_level.setdefault(
+            numeric_level,
+            [],
+        ).append({
+            "confidence_sublevel": str(
+                sublevel
+            ),
+            "row_count": _safe_integer(
+                sublevel_rows
+            ),
+            "feature_count": _safe_integer(
+                sublevel_features
+            ),
+        })
+
     confidence_distribution = [
         {
             "confidence_level": int(level),
-            "row_count": _safe_integer(level_rows),
+            "row_count": _safe_integer(
+                level_rows
+            ),
             "feature_count": _safe_integer(
                 feature_count
+            ),
+            "sublevels": sublevels_by_level.get(
+                int(level),
+                [],
             ),
         }
         for (
