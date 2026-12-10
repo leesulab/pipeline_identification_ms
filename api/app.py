@@ -357,7 +357,7 @@ app = FastAPI(
         "API d'exécution de la pipeline d'identification HRMS "
         "utilisée par LASSO."
     ),
-    version="1.3.0",
+    version="1.3.1",
 )
 
 

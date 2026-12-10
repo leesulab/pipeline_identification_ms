@@ -15,5 +15,5 @@ def test_health() -> None:
     assert response.json() == {
         "status": "ok",
         "service": "pipeline-identification-ms",
-        "version": "1.3.0",
+        "version": "1.3.1",
     }
