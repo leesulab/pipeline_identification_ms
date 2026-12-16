@@ -48,6 +48,114 @@ def _empty_ms2_summary() -> Dict[str, Any]:
     }
 
 
+def _summarize_source_distribution(
+    connection: duckdb.DuckDBPyConnection,
+    parquet_path: Path,
+    column_name: str,
+    available_columns: set,
+) -> list:
+    """
+    Répartit les candidats identifiés selon une provenance.
+
+    Les anciens Parquet sans colonne de provenance
+    retournent une distribution vide.
+    """
+    allowed_columns = {
+        "rt_source",
+        "ccs_source",
+    }
+
+    if column_name not in allowed_columns:
+        raise ValueError(
+            f"Colonne de provenance non autorisée : "
+            f"{column_name}"
+        )
+
+    if column_name not in available_columns:
+        return []
+
+    rows = connection.execute(
+        f"""
+        SELECT
+            CAST({column_name} AS VARCHAR) AS source,
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT feature_idx)
+                AS feature_count
+        FROM read_parquet(?)
+        WHERE match_name IS NOT NULL
+          AND TRIM(match_name) <> ''
+          AND {column_name} IS NOT NULL
+        GROUP BY source
+        ORDER BY source
+        """,
+        [str(parquet_path)],
+    ).fetchall()
+
+    return [
+        {
+            "source": str(source),
+            "row_count": _safe_integer(row_count),
+            "feature_count": _safe_integer(
+                feature_count
+            ),
+        }
+        for source, row_count, feature_count in rows
+    ]
+
+
+def _summarize_ms2_confidence_distribution(
+    connection: duckdb.DuckDBPyConnection,
+    parquet_path: Path,
+    available_columns: set,
+) -> list:
+    """Répartit les candidats selon la contribution MS2."""
+
+    required_columns = {
+        "ms2_comparison_performed",
+        "ms2_score_applied_to_confidence",
+    }
+
+    if not required_columns.issubset(
+        available_columns
+    ):
+        return []
+
+    rows = connection.execute(
+        """
+        SELECT
+            CASE
+                WHEN ms2_comparison_performed
+                     IS DISTINCT FROM TRUE
+                    THEN 'not_compared'
+                WHEN ms2_score_applied_to_confidence
+                     IS TRUE
+                    THEN 'contributive'
+                ELSE 'informative'
+            END AS status,
+            COUNT(*) AS row_count,
+            COUNT(DISTINCT feature_idx)
+                AS feature_count
+        FROM read_parquet(?)
+        WHERE match_name IS NOT NULL
+          AND TRIM(match_name) <> ''
+        GROUP BY status
+        ORDER BY status
+        """,
+        [str(parquet_path)],
+    ).fetchall()
+
+    return [
+        {
+            "status": str(status),
+            "row_count": _safe_integer(row_count),
+            "feature_count": _safe_integer(
+                feature_count
+            ),
+        }
+        for status, row_count, feature_count in rows
+    ]
+
+
 def _summarize_ms2(
     connection: duckdb.DuckDBPyConnection,
     parquet_path: Path,
@@ -280,6 +388,32 @@ def summarize_identified_features(
                 [str(parquet_path)],
             ).fetchall()
         }
+
+        rt_source_distribution = (
+         _summarize_source_distribution(
+          connection,
+          parquet_path,
+          "rt_source",
+          parquet_columns,
+         )
+        )
+
+        ccs_source_distribution = (
+         _summarize_source_distribution(
+          connection,
+          parquet_path,
+          "ccs_source",
+          parquet_columns,
+         )
+        )
+
+        ms2_confidence_distribution = (
+            _summarize_ms2_confidence_distribution(
+                connection,
+                parquet_path,
+                parquet_columns,
+            )
+        )
 
         has_confidence_sublevel = (
             "confidence_sublevel"
@@ -541,7 +675,13 @@ def summarize_identified_features(
         ),
         "sample_count": len(sample_rows),
         "sample_statistics": sample_statistics,
-        "confidence_distribution":
+        "rt_source_distribution":
+  rt_source_distribution,
+ "ms2_confidence_distribution":
+  ms2_confidence_distribution,
+ "ccs_source_distribution":
+  ccs_source_distribution,
+ "confidence_distribution":
             confidence_distribution,
         **ms2_summary,
     }

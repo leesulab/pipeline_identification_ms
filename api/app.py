@@ -192,6 +192,22 @@ class ConfidenceSublevelEntry(BaseModel):
     feature_count: int
 
 
+class EvidenceDistributionEntry(BaseModel):
+    """Répartition des preuves RT, CCS ou MS2."""
+
+    source: str
+    row_count: int
+    feature_count: int
+
+
+class MS2ConfidenceDistributionEntry(BaseModel):
+    """Contribution du MS2 à la confiance."""
+
+    status: str
+    row_count: int
+    feature_count: int
+
+
 class ConfidenceDistributionEntry(BaseModel):
     """Répartition des résultats par niveau de confiance."""
 
@@ -273,6 +289,18 @@ class IdentificationSummaryResponse(BaseModel):
     confidence_distribution: List[
         ConfidenceDistributionEntry
     ]
+
+    rt_source_distribution: List[
+        EvidenceDistributionEntry
+    ] = Field(default_factory=list)
+
+    ccs_source_distribution: List[
+        EvidenceDistributionEntry
+    ] = Field(default_factory=list)
+
+    ms2_confidence_distribution: List[
+        MS2ConfidenceDistributionEntry
+    ] = Field(default_factory=list)
 
     ms2_summary_available: bool = False
     ms2_database_reference_count: int = 0

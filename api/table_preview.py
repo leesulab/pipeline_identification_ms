@@ -145,6 +145,7 @@ FILTER_OPERATORS = {
     "starts_with",
     "is_null",
     "not_null",
+    "not_true",
     "is_empty",
     "not_empty",
 }
@@ -235,6 +236,12 @@ def _build_filter_clause(
             )
             parameters.append(pattern)
             continue
+
+        if operator == "not_true":
+         conditions.append(
+          f"{quoted_column} IS DISTINCT FROM TRUE"
+         )
+         continue
 
         if operator == "is_null":
             conditions.append(
