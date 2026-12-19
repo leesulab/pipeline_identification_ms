@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -10,7 +11,7 @@ from typing import Any, Dict, List, Optional
 from api.pipeline_runtime import (
     pipeline_configuration_scope,
 )
-
+from api.job_console import capture_job_console
 from uuid import UUID, uuid4
 
 
@@ -41,7 +42,28 @@ def utc_now() -> str:
     """Retourne l'heure UTC au format ISO 8601."""
     return datetime.now(timezone.utc).isoformat()
 
+def append_job_log(
+    job_id: str,
+    level: str,
+    message: str,
+) -> None:
+    """Ajoute un événement au journal UTF-8 du job."""
+    log_file = get_job_dir(job_id) / "logs" / "pipeline.log"
 
+    log_file.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    timestamp = utc_now()
+
+    with log_file.open(
+        "a",
+        encoding="utf-8",
+    ) as stream:
+        stream.write(
+            f"[{timestamp}] [{level}] {message}\n"
+        )
 def write_job(job: Dict[str, Any]) -> None:
     """Écrit atomiquement le fichier d'état d'un job."""
     job_dir = get_job_dir(job["job_id"])
@@ -165,6 +187,12 @@ def run_job(
         result=None,
     )
 
+    append_job_log(
+        job_id,
+        "INFO",
+        "🚀 Démarrage de la pipeline",
+    )
+
     def progress_callback(event: Dict[str, Any]) -> None:
         progress = event.get("progress")
 
@@ -183,6 +211,17 @@ def run_job(
 
         update_job(job_id, **changes)
 
+        if event.get("message"):
+            append_job_log(
+                job_id,
+                (
+                    "ERROR"
+                    if event.get("status") == "error"
+                    else "INFO"
+                ),
+                str(event["message"]),
+            )
+
     try:
         pipeline_configuration = (
             job.get("parameters", {}).get(
@@ -190,14 +229,26 @@ def run_job(
             )
         )
 
-        with pipeline_configuration_scope(
-            pipeline_configuration
-        ):
-            result = pipeline_runner(
-                base_dir=job["working_dir"],
-                steps=job["steps"],
-                progress_callback=progress_callback,
-            )
+        console_log = (
+            get_job_dir(job_id)
+            / "logs"
+            / "pipeline-console.log"
+        )
+
+        with capture_job_console(console_log):
+            with pipeline_configuration_scope(
+                pipeline_configuration
+            ):
+                result = pipeline_runner(
+                    base_dir=job["working_dir"],
+                    steps=job["steps"],
+                    progress_callback=progress_callback,
+                )
+        append_job_log(
+            job_id,
+            "INFO",
+            "Pipeline terminée avec succès",
+        )
 
         return update_job(
             job_id,
@@ -211,6 +262,12 @@ def run_job(
         )
 
     except Exception as error:
+        append_job_log(
+            job_id,
+            "ERROR",
+            traceback.format_exc(),
+        )
+
         update_job(
             job_id,
             status="error",
@@ -223,6 +280,7 @@ def run_job(
             },
             result=None,
         )
+
         raise
 
 
@@ -273,6 +331,82 @@ def _validate_job_id(job_id: str) -> str:
 
     return normalized
 
+def read_job_log(
+    job_id: str,
+    offset: int = 0,
+    max_bytes: int = 65536,
+    mode: str = "diagnostic",
+) -> Dict[str, Any]:
+    """Lit une portion du journal UTF-8 d'un job."""
+
+    normalized_id = _validate_job_id(job_id)
+
+    # Vérifier que le job existe.
+    read_job(normalized_id)
+
+    if offset < 0:
+        raise ValueError("Offset invalide.")
+
+    if not 1 <= max_bytes <= 65536:
+        raise ValueError(
+            "La taille de lecture doit être comprise "
+            "entre 1 et 65536 octets."
+        )
+
+    log_names = {
+        "console": "pipeline-console.log",
+        "diagnostic": "pipeline.log",
+    }
+
+    if mode not in log_names:
+       raise ValueError("Mode de journal invalide.")
+
+    log_file = (
+        get_job_dir(normalized_id)
+        / "logs"
+        / log_names[mode]
+    )
+
+    if not log_file.exists():
+        return {
+            "content": "",
+            "next_offset": 0,
+            "has_more": False,
+        }
+
+    with log_file.open("rb") as stream:
+        stream.seek(0, 2)
+        file_size = stream.tell()
+
+        if offset > file_size:
+            offset = 0
+
+        stream.seek(offset)
+
+        data = stream.read(max_bytes)
+
+        # Ne pas couper un caractère UTF-8.
+        while data:
+            try:
+                content = data.decode("utf-8")
+                break
+            except UnicodeDecodeError as error:
+                if error.reason != "unexpected end of data":
+                    raise ValueError(
+                        "Le journal contient des données UTF-8 invalides."
+                    ) from error
+
+                data = data[:error.start]
+        else:
+            content = ""
+
+        next_offset = offset + len(data)
+
+    return {
+        "content": content,
+        "next_offset": next_offset,
+        "has_more": next_offset < file_size,
+    }
 
 def _directory_size_bytes(directory: Path) -> int:
     """Calcule la taille totale des fichiers d’un dossier."""

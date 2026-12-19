@@ -61,6 +61,7 @@ from api.jobs import (
     list_jobs,
     read_job,
     run_job,
+    read_job_log,
 )
 from main import (
     PIPELINE_STEPS,
@@ -378,6 +379,18 @@ class JobResponse(BaseModel):
     result: Optional[Dict[str, Any]]
     working_dir: str
 
+class JobLogResponse(BaseModel):
+    """Portion du journal d'exécution d'une analyse."""
+
+    content: str
+    next_offset: int
+    has_more: bool
+class JobLogResponse(BaseModel):
+    """Portion du journal d'exécution d'une analyse."""
+
+    content: str
+    next_offset: int
+    has_more: bool
 
 app = FastAPI(
     title="Pipeline Identification MS API",
@@ -493,6 +506,39 @@ def list_pipeline_jobs() -> List[JobResponse]:
         for job in list_jobs()
     ]
 
+@app.get(
+    "/api/v1/jobs/{job_id}/logs",
+    response_model=JobLogResponse,
+    tags=["Journaux"],
+)
+def get_job_logs(
+    job_id: str,
+    offset: int = 0,
+    mode: str = "diagnostic",
+) -> JobLogResponse:
+    """Retourne une portion du journal UTF-8 d'un job."""
+
+    try:
+        result = read_job_log(
+            job_id,
+            offset=offset,
+            max_bytes=65536,
+            mode=mode,
+        )
+
+    except FileNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(error),
+        ) from error
+
+    except ValueError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=str(error),
+        ) from error
+
+    return JobLogResponse(**result)
 
 @app.post(
     "/api/v1/jobs",
